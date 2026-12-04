@@ -28,7 +28,6 @@ pub enum TimerStatus {
     Running,
     Paused,
     WaitingToStart, // break is queued, waiting for user to press space
-    Finished,       // entire pomodoro run ended (quit)
 }
 
 /// Record of a completed session segment (for in-run history display).
@@ -130,7 +129,6 @@ impl TimerState {
                 self.last_tick = Instant::now();
                 self.phase_started_at = Some(chrono::Local::now());
             }
-            TimerStatus::Finished => {}
         }
     }
 

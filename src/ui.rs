@@ -3,30 +3,31 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Gauge, Paragraph, Row, Table},
+    widgets::{Block, Borders, Paragraph, Row, Table},
 };
 
 use crate::timer::{Phase, TimerState, TimerStatus, ViewMode};
 
-// ── Big digit font (5 rows high, 3 cols wide) ──────────────────────────────
+// ── Big digit font (5 rows high, 5 cols wide) ──────────────────────────────
+// Matches cli-pomodoro's FONT table exactly: digits are 5 cells wide,
+// colon is 3 cells wide.
 
 const DIGIT_HEIGHT: usize = 5;
 
-/// Each digit is 5 lines of 3-char-wide patterns using block chars.
 fn digit_lines(ch: char) -> [&'static str; 5] {
     match ch {
-        '0' => ["███", "█ █", "█ █", "█ █", "███"],
-        '1' => ["  █", "  █", "  █", "  █", "  █"],
-        '2' => ["███", "  █", "███", "█  ", "███"],
-        '3' => ["███", "  █", "███", "  █", "███"],
-        '4' => ["█ █", "█ █", "███", "  █", "  █"],
-        '5' => ["███", "█  ", "███", "  █", "███"],
-        '6' => ["███", "█  ", "███", "█ █", "███"],
-        '7' => ["███", "  █", "  █", "  █", "  █"],
-        '8' => ["███", "█ █", "███", "█ █", "███"],
-        '9' => ["███", "█ █", "███", "  █", "███"],
-        ':' => ["   ", " ● ", "   ", " ● ", "   "],
-        _ => ["   ", "   ", "   ", "   ", "   "],
+        '0' => ["█████", "█   █", "█   █", "█   █", "█████"],
+        '1' => ["    █", "    █", "    █", "    █", "    █"],
+        '2' => ["█████", "    █", "█████", "█    ", "█████"],
+        '3' => ["█████", "    █", "█████", "    █", "█████"],
+        '4' => ["█   █", "█   █", "█████", "    █", "    █"],
+        '5' => ["█████", "█    ", "█████", "    █", "█████"],
+        '6' => ["█████", "█    ", "█████", "█   █", "█████"],
+        '7' => ["█████", "    █", "    █", "    █", "    █"],
+        '8' => ["█████", "█   █", "█████", "█   █", "█████"],
+        '9' => ["█████", "█   █", "█████", "    █", "█████"],
+        ':' => ["   ", " █ ", "   ", " █ ", "   "],
+        _ => ["     ", "     ", "     ", "     ", "     "],
     }
 }
 
@@ -76,11 +77,11 @@ fn draw_digits(frame: &mut Frame, state: &TimerState) {
     let area = frame.area();
     let color = status_fg(state);
 
-    // Vertical layout: header, big digits, progress gauge, history, help
+    // Vertical layout: header, big digits, spacer, history, help
     let chunks = Layout::vertical([
         Constraint::Length(3),  // header
-        Constraint::Length(7),  // big digits
-        Constraint::Length(3),  // progress gauge
+        Constraint::Length(7),  // big digits (5 rows + padding)
+        Constraint::Length(2),  // status line
         Constraint::Min(3),    // session history
         Constraint::Length(2), // help bar
     ])
@@ -103,17 +104,6 @@ fn draw_digits(frame: &mut Frame, state: &TimerState) {
             Style::default().fg(Color::White),
         )));
     }
-    if state.status == TimerStatus::Paused {
-        header_lines.push(Line::from(Span::styled(
-            "⏸ PAUSED",
-            Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        )));
-    } else if state.status == TimerStatus::WaitingToStart {
-        header_lines.push(Line::from(Span::styled(
-            "Press SPACE to start",
-            Style::default().fg(Color::DarkGray),
-        )));
-    }
     let header = Paragraph::new(header_lines)
         .alignment(Alignment::Center)
         .block(
@@ -131,26 +121,38 @@ fn draw_digits(frame: &mut Frame, state: &TimerState) {
         .map(|row| Line::from(Span::styled(row.as_str(), Style::default().fg(color))))
         .collect();
     let digits = Paragraph::new(digit_text).alignment(Alignment::Center);
-    // Center vertically within the chunk
     let digit_area = centered_rect_vertical(chunks[1], DIGIT_HEIGHT as u16);
     frame.render_widget(digits, digit_area);
 
-    // ── Progress gauge ──
-    let pct = (state.progress() * 100.0).min(100.0) as u16;
-    let gauge = Gauge::default()
-        .block(Block::default())
-        .gauge_style(Style::default().fg(color).bg(Color::DarkGray))
-        .percent(pct)
-        .label(format!("{pct}%"));
-    frame.render_widget(gauge, chunks[2]);
+    // ── Status line ──
+    let status_text = match state.status {
+        TimerStatus::Paused => "⏸ PAUSED",
+        TimerStatus::WaitingToStart => "Ready — press space to start",
+        TimerStatus::Running => "Running",
+    };
+    let mut status_lines = vec![Line::from(Span::styled(
+        status_text,
+        Style::default().fg(match state.status {
+            TimerStatus::Paused => Color::Yellow,
+            TimerStatus::WaitingToStart => Color::DarkGray,
+            TimerStatus::Running => Color::DarkGray,
+        }),
+    ))];
+    if state.muted {
+        status_lines[0]
+            .spans
+            .push(Span::styled("  [muted]", Style::default().fg(Color::DarkGray)));
+    }
+    let status = Paragraph::new(status_lines).alignment(Alignment::Center);
+    frame.render_widget(status, chunks[2]);
 
     // ── Session history ──
     draw_history(frame, state, chunks[3]);
 
     // ── Help bar ──
-    let mute_label = if state.muted { "m=unmute" } else { "m=mute" };
+    let mute_label = if state.muted { "m unmute" } else { "m mute" };
     let help_text = format!(
-        " space=pause  v=view  b=break  w=work  r=restart  {mute_label}  1/5/0=+min  q=quit"
+        "space pause    1/5/0 +1/5/10m    v bar    b break    w work    {mute_label}    r restart    q quit"
     );
     let help = Paragraph::new(Line::from(Span::styled(
         help_text,
@@ -163,25 +165,57 @@ fn draw_digits(frame: &mut Frame, state: &TimerState) {
 fn draw_progress_bar(frame: &mut Frame, state: &TimerState) {
     let area = frame.area();
     let color = status_fg(state);
+    let dim_color = Color::DarkGray;
 
+    // The progress bar fills the full screen, same as cli-pomodoro:
+    // 5 rows of solid bar, centered vertically, with time + label below.
     let chunks = Layout::vertical([
         Constraint::Min(1),    // top padding
-        Constraint::Length(3), // progress bar
-        Constraint::Length(3), // time + label
-        Constraint::Length(2), // status / help
+        Constraint::Length(5), // progress bar (5 rows, matching digit height)
+        Constraint::Length(1), // spacer
+        Constraint::Length(3), // time + phase + status
         Constraint::Min(1),   // bottom padding
     ])
     .split(area);
 
-    // ── Large progress bar ──
-    let pct = (state.progress() * 100.0).min(100.0) as u16;
-    let gauge = Gauge::default()
-        .block(Block::default())
-        .gauge_style(Style::default().fg(color).bg(Color::DarkGray))
-        .percent(pct);
-    frame.render_widget(gauge, chunks[1]);
+    // ── 5-row progress bar using block chars ──
+    // Uses █ for filled and ░ for empty, with 1/8-cell fractional fill
+    // via Unicode eighth-blocks (▏▎▍▌▋▊▉), just like cli-pomodoro.
+    let bar_width = (area.width as usize).saturating_sub(4).min(60);
+    let progress = state.progress().clamp(0.0, 1.0);
+    let eighths = (progress * bar_width as f64 * 8.0) as usize;
+    let full_cells = eighths / 8;
+    let partial = eighths % 8;
 
-    // ── Time + phase ──
+    let eighth_chars = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
+    let mut bar_str = String::new();
+    for _ in 0..full_cells {
+        bar_str.push('█');
+    }
+    bar_str.push_str(eighth_chars[partial]);
+    let remaining = bar_width - full_cells - if partial > 0 { 1 } else { 0 };
+    for _ in 0..remaining {
+        bar_str.push('░');
+    }
+
+    // Render the same bar on all 5 rows
+    let bar_lines: Vec<Line> = (0..5)
+        .map(|_| {
+            let mut spans = Vec::new();
+            // Split the bar string into filled part (colored) and empty part (dim)
+            let fill_chars = full_cells + if partial > 0 { 1 } else { 0 };
+            let filled: String = bar_str.chars().take(fill_chars).collect();
+            let empty: String = bar_str.chars().skip(fill_chars).collect();
+            spans.push(Span::styled(filled, Style::default().fg(color)));
+            spans.push(Span::styled(empty, Style::default().fg(dim_color)));
+            Line::from(spans)
+        })
+        .collect();
+
+    let bar = Paragraph::new(bar_lines).alignment(Alignment::Center);
+    frame.render_widget(bar, chunks[1]);
+
+    // ── Time + phase label ──
     let session_num = state.session_count
         + if state.phase == Phase::Work { 1 } else { 0 };
     let label = format!(
@@ -201,21 +235,20 @@ fn draw_progress_bar(frame: &mut Frame, state: &TimerState) {
             Style::default().fg(Color::White),
         )));
     }
-    let time_label = Paragraph::new(lines).alignment(Alignment::Center);
-    frame.render_widget(time_label, chunks[2]);
 
-    // ── Status line ──
+    // Status
     let status_text = match state.status {
         TimerStatus::Paused => "⏸ PAUSED — space to resume",
-        TimerStatus::WaitingToStart => "Press SPACE to start",
-        _ => "v=digits  space=pause  q=quit",
+        TimerStatus::WaitingToStart => "Ready — press space to start",
+        _ => "v digits    space pause    q quit",
     };
-    let status = Paragraph::new(Line::from(Span::styled(
+    lines.push(Line::from(Span::styled(
         status_text,
         Style::default().fg(Color::DarkGray),
-    )))
-    .alignment(Alignment::Center);
-    frame.render_widget(status, chunks[3]);
+    )));
+
+    let time_label = Paragraph::new(lines).alignment(Alignment::Center);
+    frame.render_widget(time_label, chunks[3]);
 }
 
 // ── History table in digit view ─────────────────────────────────────────────
@@ -229,7 +262,7 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
         .alignment(Alignment::Center)
         .block(
             Block::default()
-                .title(" Session History ")
+                .title(" History ")
                 .borders(Borders::TOP)
                 .border_style(Style::default().fg(Color::DarkGray)),
         );
@@ -244,7 +277,7 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
         .rev()
         .take(area.height.saturating_sub(2) as usize)
         .map(|(i, seg)| {
-            let phase_color = phase_color(seg.phase);
+            let pc = phase_color(seg.phase);
             let mins = seg.duration_secs / 60;
             let secs = seg.duration_secs % 60;
             Row::new(vec![
@@ -253,7 +286,7 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
                 seg.phase.label().to_string(),
                 seg.task.clone().unwrap_or_default(),
             ])
-            .style(Style::default().fg(phase_color))
+            .style(Style::default().fg(pc))
         })
         .collect();
 
@@ -268,7 +301,7 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
     )
     .block(
         Block::default()
-            .title(" Session History ")
+            .title(" History ")
             .borders(Borders::TOP)
             .border_style(Style::default().fg(Color::DarkGray)),
     );

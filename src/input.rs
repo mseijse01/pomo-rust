@@ -1,4 +1,4 @@
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::time::Duration;
 
 /// Actions the user can trigger from the keyboard.
@@ -15,13 +15,22 @@ pub enum Action {
 }
 
 /// Poll for a keyboard event with the given timeout. Returns Some(Action) if a
-/// recognized key was pressed.
+/// recognized key was pressed. Only reacts to Press events — ignores Release
+/// and Repeat to avoid the "sticky toggle" problem on Windows.
 pub fn poll_action(timeout: Duration) -> std::io::Result<Option<Action>> {
     if event::poll(timeout)? {
         if let Event::Key(KeyEvent {
-            code, modifiers, ..
+            code,
+            modifiers,
+            kind,
+            ..
         }) = event::read()?
         {
+            // Only process key-down (Press) events
+            if kind != KeyEventKind::Press {
+                return Ok(None);
+            }
+
             // Ctrl+C always quits
             if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
                 return Ok(Some(Action::Quit));
