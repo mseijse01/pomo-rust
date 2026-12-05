@@ -1,2 +1,8 @@
 /target
-Cargo.lock
+.DS_Store
+
+# Local notes and AI/editor tooling stay out of the repo
+*.md
+!/README.md
+.kiro/
+.claude/

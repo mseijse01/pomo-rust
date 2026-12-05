@@ -93,21 +93,24 @@ pub fn remove_task(id: u32) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Pick the open task a session should be credited to: an exact description
+/// match, otherwise the only open task containing the name.
+fn find_task_index(tasks: &[Task], name: &str) -> Option<usize> {
+    let open = || tasks.iter().enumerate().filter(|(_, t)| !t.done);
+    if let Some((i, _)) = open().find(|(_, t)| t.description == name) {
+        return Some(i);
+    }
+    let lower = name.to_lowercase();
+    let mut matches = open().filter(|(_, t)| t.description.to_lowercase().contains(&lower));
+    match (matches.next(), matches.next()) {
+        (Some((i, _)), None) => Some(i),
+        _ => None,
+    }
+}
+
 pub fn increment_actual(task_name: &str) -> anyhow::Result<()> {
     let mut store = load_store()?;
-    let lower = task_name.to_lowercase();
-    // Find by exact match first, then substring
-    let idx = store
-        .tasks
-        .iter()
-        .position(|t| t.description == task_name)
-        .or_else(|| {
-            store
-                .tasks
-                .iter()
-                .position(|t| t.description.to_lowercase().contains(&lower))
-        });
-    if let Some(i) = idx {
+    if let Some(i) = find_task_index(&store.tasks, task_name) {
         store.tasks[i].actual += 1;
         save_store(&store)?;
     }
@@ -121,7 +124,10 @@ pub fn print_task_list() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    println!("\n{:<4} {:<6} {:<40} {:>5} / {:<5}", "ID", "Status", "Description", "Done", "Est");
+    println!(
+        "\n{:<4} {:<6} {:<40} {:>5} / {:<5}",
+        "ID", "Status", "Description", "Done", "Est"
+    );
     println!("{}", "-".repeat(70));
     for t in &tasks {
         let status = if t.done { "✓" } else { "○" };
@@ -136,4 +142,34 @@ pub fn print_task_list() -> anyhow::Result<()> {
     }
     println!();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(description: &str, done: bool) -> Task {
+        Task {
+            id: 0,
+            description: description.to_string(),
+            estimate: None,
+            actual: 0,
+            done,
+            created: String::new(),
+        }
+    }
+
+    #[test]
+    fn matches_only_open_and_unambiguous_tasks() {
+        let tasks = [
+            task("Write docs", true),
+            task("Write docs for API", false),
+            task("Write docs", false),
+            task("Review PR", false),
+        ];
+        assert_eq!(find_task_index(&tasks, "Write docs"), Some(2));
+        assert_eq!(find_task_index(&tasks, "review"), Some(3));
+        assert_eq!(find_task_index(&tasks, "write"), None);
+        assert_eq!(find_task_index(&tasks, "missing"), None);
+    }
 }

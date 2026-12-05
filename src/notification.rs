@@ -1,30 +1,96 @@
 use crate::config::NotifyMode;
 
-/// Play a system sound (Windows).
-pub fn play_sound(sound_name: &str) {
-    // Try playing from C:\Windows\Media
-    let path = format!(r"C:\Windows\Media\{sound_name}");
-    // Fire and forget via PowerShell — non-blocking
-    let _ = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &format!(
-                "(New-Object Media.SoundPlayer '{path}').PlaySync()"
-            ),
-        ])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+/// What just finished.
+#[derive(Debug, Clone, Copy)]
+pub enum Event {
+    WorkDone,
+    BreakDone,
 }
 
-/// Send a Windows toast notification.
-pub fn send_toast(title: &str, body: &str) {
-    let script = format!(
-        r#"
+impl Event {
+    fn message(self) -> (&'static str, &'static str) {
+        match self {
+            Event::WorkDone => ("Work Complete!", "Time for a break."),
+            Event::BreakDone => ("Break Over!", "Back to work."),
+        }
+    }
+}
+
+/// Called when a timer phase runs out. `muted` silences sound only.
+pub fn notify(mode: &NotifyMode, muted: bool, event: Event) {
+    let sound = !muted && matches!(mode, NotifyMode::Both | NotifyMode::Sound);
+    let desktop = matches!(mode, NotifyMode::Both | NotifyMode::Desktop);
+
+    if sound {
+        platform::play_sound(event);
+        // Terminal bell as a fallback
+        print!("\x07");
+    }
+    if desktop {
+        let (title, body) = event.message();
+        platform::send_desktop(title, body);
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn spawn_quietly(program: &str, args: &[&str]) {
+    use std::process::{Command, Stdio};
+
+    let child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    // Reap in the background so the timer never blocks
+    if let Ok(mut child) = child {
+        std::thread::spawn(move || child.wait());
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::{Event, spawn_quietly};
+
+    pub fn play_sound(event: Event) {
+        let file = match event {
+            Event::WorkDone => "/System/Library/Sounds/Glass.aiff",
+            Event::BreakDone => "/System/Library/Sounds/Ping.aiff",
+        };
+        spawn_quietly("afplay", &[file]);
+    }
+
+    /// `title` and `body` are fixed strings, so they need no escaping.
+    pub fn send_desktop(title: &'static str, body: &'static str) {
+        let script = format!(r#"display notification "{body}" with title "{title}""#);
+        spawn_quietly("osascript", &["-e", &script]);
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::{Event, spawn_quietly};
+
+    fn powershell(script: &str) {
+        spawn_quietly(
+            "powershell",
+            &["-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
+        );
+    }
+
+    pub fn play_sound(event: Event) {
+        let file = match event {
+            Event::WorkDone => "tada.wav",
+            Event::BreakDone => "chimes.wav",
+        };
+        powershell(&format!(
+            r"(New-Object Media.SoundPlayer 'C:\Windows\Media\{file}').PlaySync()"
+        ));
+    }
+
+    pub fn send_desktop(title: &'static str, body: &'static str) {
+        let script = format!(
+            r#"
         [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
         [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime] | Out-Null
         $template = @"
@@ -42,33 +108,16 @@ pub fn send_toast(title: &str, body: &str) {
         $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
         [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("pomo").Show($toast)
         "#
-    );
-    let _ = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-}
-
-/// Notify based on mode. Called when a timer phase ends.
-pub fn notify(mode: &NotifyMode, title: &str, body: &str, sound_file: &str) {
-    match mode {
-        NotifyMode::Both => {
-            play_sound(sound_file);
-            send_toast(title, body);
-        }
-        NotifyMode::Sound => {
-            play_sound(sound_file);
-        }
-        NotifyMode::Desktop => {
-            send_toast(title, body);
-        }
-        NotifyMode::None => {}
+        );
+        powershell(&script);
     }
 }
 
-/// Beep fallback using console beep (works everywhere).
-pub fn beep() {
-    print!("\x07");
+#[cfg(not(any(windows, target_os = "macos")))]
+mod platform {
+    use super::Event;
+
+    pub fn play_sound(_event: Event) {}
+
+    pub fn send_desktop(_title: &'static str, _body: &'static str) {}
 }

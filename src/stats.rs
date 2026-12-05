@@ -3,6 +3,11 @@ use std::collections::HashMap;
 
 use crate::history::{self, SessionRecord};
 
+/// Fold with this instead of `sum()`: an empty f64 sum is -0.0, which prints as "-0".
+fn add(acc: f64, x: f64) -> f64 {
+    acc + x
+}
+
 pub fn print_stats(task_filter: Option<&str>) -> anyhow::Result<()> {
     let all_rows = history::load_history()?;
     if all_rows.is_empty() {
@@ -30,17 +35,18 @@ pub fn print_stats(task_filter: Option<&str>) -> anyhow::Result<()> {
         .format("%Y-%m-%d")
         .to_string();
 
-    let today_rows: Vec<&&SessionRecord> =
-        rows.iter().filter(|r| r.date == today_str).collect();
-    let week_rows: Vec<&&SessionRecord> =
-        rows.iter().filter(|r| r.date.as_str() >= week_cutoff.as_str()).collect();
+    let today_rows: Vec<&&SessionRecord> = rows.iter().filter(|r| r.date == today_str).collect();
+    let week_rows: Vec<&&SessionRecord> = rows
+        .iter()
+        .filter(|r| r.date.as_str() >= week_cutoff.as_str())
+        .collect();
 
-    let today_focus: f64 = today_rows.iter().map(|r| r.focus_min).sum();
-    let today_break: f64 = today_rows.iter().map(|r| r.break_min).sum();
-    let week_focus: f64 = week_rows.iter().map(|r| r.focus_min).sum();
-    let week_break: f64 = week_rows.iter().map(|r| r.break_min).sum();
-    let all_focus: f64 = rows.iter().map(|r| r.focus_min).sum();
-    let all_break: f64 = rows.iter().map(|r| r.break_min).sum();
+    let today_focus: f64 = today_rows.iter().map(|r| r.focus_min).fold(0.0, add);
+    let today_break: f64 = today_rows.iter().map(|r| r.break_min).fold(0.0, add);
+    let week_focus: f64 = week_rows.iter().map(|r| r.focus_min).fold(0.0, add);
+    let week_break: f64 = week_rows.iter().map(|r| r.break_min).fold(0.0, add);
+    let all_focus: f64 = rows.iter().map(|r| r.focus_min).fold(0.0, add);
+    let all_break: f64 = rows.iter().map(|r| r.break_min).fold(0.0, add);
     let all_total = all_focus + all_break;
 
     // ── Streaks ──
@@ -72,7 +78,11 @@ pub fn print_stats(task_filter: Option<&str>) -> anyhow::Result<()> {
 
     let cur_streak = if let Some(&last) = active_dates.last() {
         let today = Local::now().date_naive();
-        if (today - last).num_days() <= 1 { run } else { 0 }
+        if (today - last).num_days() <= 1 {
+            run
+        } else {
+            0
+        }
     } else {
         0
     };
@@ -117,18 +127,15 @@ pub fn print_stats(task_filter: Option<&str>) -> anyhow::Result<()> {
         let focus_pct = (all_focus / all_total) * 100.0;
         let break_pct = (all_break / all_total) * 100.0;
         let filled = ((focus_pct / 100.0) * 24.0).round() as usize;
-        let bar: String = std::iter::repeat(fill)
-            .take(filled)
-            .chain(std::iter::repeat(empty).take(24 - filled))
+        let bar: String = std::iter::repeat_n(fill, filled)
+            .chain(std::iter::repeat_n(empty, 24 - filled))
             .collect();
         let ratio_str = if all_break > 0.0 {
             format!("{:.1} : 1", all_focus / all_break)
         } else {
             "All Focus (no breaks logged)".to_string()
         };
-        println!(
-            "\x1b[33m[{bar}] {focus_pct:.1}% Focus / {break_pct:.1}% Break\x1b[0m"
-        );
+        println!("\x1b[33m[{bar}] {focus_pct:.1}% Focus / {break_pct:.1}% Break\x1b[0m");
         println!("Ratio:      {ratio_str}  (Standard 25/5 Pomodoro = 5.0 : 1)");
     }
 
@@ -141,8 +148,16 @@ pub fn print_stats(task_filter: Option<&str>) -> anyhow::Result<()> {
         let dt = Local::now().date_naive() - chrono::Duration::days(d);
         let ds = dt.format("%Y-%m-%d").to_string();
         let label = dt.format("%a %m-%d").to_string();
-        let f_sum: f64 = rows.iter().filter(|r| r.date == ds).map(|r| r.focus_min).sum();
-        let b_sum: f64 = rows.iter().filter(|r| r.date == ds).map(|r| r.break_min).sum();
+        let f_sum: f64 = rows
+            .iter()
+            .filter(|r| r.date == ds)
+            .map(|r| r.focus_min)
+            .fold(0.0, add);
+        let b_sum: f64 = rows
+            .iter()
+            .filter(|r| r.date == ds)
+            .map(|r| r.break_min)
+            .fold(0.0, add);
         daily.push((label, f_sum, b_sum));
     }
     let max_day = daily
@@ -154,7 +169,7 @@ pub fn print_stats(task_filter: Option<&str>) -> anyhow::Result<()> {
     for (label, focus, brk) in &daily {
         let len = ((focus / max_day) * 20.0).round() as usize;
         let visual = if *focus > 0.0 {
-            std::iter::repeat(bar_ch).take(len.max(1)).collect::<String>()
+            std::iter::repeat_n(bar_ch, len.max(1)).collect::<String>()
         } else {
             "-".to_string()
         };
@@ -168,8 +183,7 @@ pub fn print_stats(task_filter: Option<&str>) -> anyhow::Result<()> {
     println!();
     println!("\x1b[36m--- Deep Stats & Records ---\x1b[0m");
 
-    let focus_rows: Vec<&&SessionRecord> =
-        rows.iter().filter(|r| r.focus_min > 0.0).collect();
+    let focus_rows: Vec<&&SessionRecord> = rows.iter().filter(|r| r.focus_min > 0.0).collect();
     if !focus_rows.is_empty() {
         let active_days = active_dates.len().max(1);
         let avg_per_day = all_focus / active_days as f64;
@@ -216,15 +230,11 @@ pub fn print_stats(task_filter: Option<&str>) -> anyhow::Result<()> {
             }
         }
 
-        println!(
-            "Averages:   {avg_per_day:.1}m / active day | {avg_per_sess:.1}m / session"
-        );
+        println!("Averages:   {avg_per_day:.1}m / active day | {avg_per_sess:.1}m / session");
         println!(
             "Records:    Best day {best_day} ({best_day_sum:.0}m) | Longest session {longest:.0}m"
         );
-        println!(
-            "Peak Hour:  {peak_hour}:00 - {peak_hour}:59 ({peak_sum:.0}m total focus)"
-        );
+        println!("Peak Hour:  {peak_hour}:00 - {peak_hour}:59 ({peak_sum:.0}m total focus)");
         if all_focus > 0.0 {
             println!(
                 "Time Split: Morning {:.0}% | Afternoon {:.0}% | Evening {:.0}% | Night {:.0}%",
@@ -240,8 +250,8 @@ pub fn print_stats(task_filter: Option<&str>) -> anyhow::Result<()> {
     println!();
     println!("\x1b[36m--- Recent Sessions ---\x1b[0m");
     println!(
-        "{:<12} {:<6} {:<6} {:>7} {:>7}  {}",
-        "Date", "Start", "End", "Focus", "Break", "Task"
+        "{:<12} {:<6} {:<6} {:>7} {:>7}  Task",
+        "Date", "Start", "End", "Focus", "Break"
     );
     for r in rows.iter().rev().take(5) {
         println!(

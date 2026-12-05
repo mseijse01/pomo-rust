@@ -79,9 +79,9 @@ fn draw_digits(frame: &mut Frame, state: &TimerState) {
 
     // Vertical layout: header, big digits, spacer, history, help
     let chunks = Layout::vertical([
-        Constraint::Length(3),  // header
-        Constraint::Length(7),  // big digits (5 rows + padding)
-        Constraint::Length(2),  // status line
+        Constraint::Length(3), // header
+        Constraint::Length(7), // big digits (5 rows + padding)
+        Constraint::Length(2), // status line
         Constraint::Min(3),    // session history
         Constraint::Length(2), // help bar
     ])
@@ -91,7 +91,7 @@ fn draw_digits(frame: &mut Frame, state: &TimerState) {
     let session_label = format!(
         "{}  (Pomodoro {}/{})",
         state.phase.label(),
-        state.session_count + if state.phase == Phase::Work { 1 } else { 0 },
+        state.cycle_position(),
         state.config.long_break_every
     );
     let mut header_lines = vec![Line::from(Span::styled(
@@ -139,9 +139,10 @@ fn draw_digits(frame: &mut Frame, state: &TimerState) {
         }),
     ))];
     if state.muted {
-        status_lines[0]
-            .spans
-            .push(Span::styled("  [muted]", Style::default().fg(Color::DarkGray)));
+        status_lines[0].spans.push(Span::styled(
+            "  [muted]",
+            Style::default().fg(Color::DarkGray),
+        ));
     }
     let status = Paragraph::new(status_lines).alignment(Alignment::Center);
     frame.render_widget(status, chunks[2]);
@@ -151,13 +152,17 @@ fn draw_digits(frame: &mut Frame, state: &TimerState) {
 
     // ── Help bar ──
     let mute_label = if state.muted { "m unmute" } else { "m mute" };
-    let help_text = format!(
-        "space pause    1/5/0 +1/5/10m    v bar    b break    w work    {mute_label}    r restart    q quit"
-    );
-    let help = Paragraph::new(Line::from(Span::styled(
-        help_text,
-        Style::default().fg(Color::DarkGray),
-    )))
+    let help_style = Style::default().fg(Color::DarkGray);
+    let help = Paragraph::new(vec![
+        Line::from(Span::styled(
+            "space pause    1/5/0 +1/5/10m    r restart    v bar",
+            help_style,
+        )),
+        Line::from(Span::styled(
+            format!("b break    w work    {mute_label}    q quit"),
+            help_style,
+        )),
+    ])
     .alignment(Alignment::Center);
     frame.render_widget(help, chunks[4]);
 }
@@ -174,7 +179,7 @@ fn draw_progress_bar(frame: &mut Frame, state: &TimerState) {
         Constraint::Length(5), // progress bar (5 rows, matching digit height)
         Constraint::Length(1), // spacer
         Constraint::Length(3), // time + phase + status
-        Constraint::Min(1),   // bottom padding
+        Constraint::Min(1),    // bottom padding
     ])
     .split(area);
 
@@ -216,13 +221,11 @@ fn draw_progress_bar(frame: &mut Frame, state: &TimerState) {
     frame.render_widget(bar, chunks[1]);
 
     // ── Time + phase label ──
-    let session_num = state.session_count
-        + if state.phase == Phase::Work { 1 } else { 0 };
     let label = format!(
         "{}    {}  {}/{}",
         state.remaining_display(),
         state.phase.label(),
-        session_num,
+        state.cycle_position(),
         state.config.long_break_every
     );
     let mut lines = vec![Line::from(Span::styled(
@@ -277,13 +280,19 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
         .rev()
         .take(area.height.saturating_sub(2) as usize)
         .map(|(i, seg)| {
-            let pc = phase_color(seg.phase);
-            let mins = seg.duration_secs / 60;
-            let secs = seg.duration_secs % 60;
+            // Skipped segments are dimmed so they don't read as full pomodoros
+            let pc = if seg.completed {
+                phase_color(seg.phase)
+            } else {
+                Color::DarkGray
+            };
+            let mins = seg.elapsed.as_secs() / 60;
+            let secs = seg.elapsed.as_secs() % 60;
             Row::new(vec![
                 format!("#{}", i + 1),
                 format!("{:02}:{:02}", mins, secs),
                 seg.phase.label().to_string(),
+                if seg.completed { "" } else { "skipped" }.to_string(),
                 seg.task.clone().unwrap_or_default(),
             ])
             .style(Style::default().fg(pc))
@@ -296,6 +305,7 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
             Constraint::Length(4),
             Constraint::Length(6),
             Constraint::Length(12),
+            Constraint::Length(8),
             Constraint::Min(10),
         ],
     )

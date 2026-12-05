@@ -30,11 +30,15 @@ pub enum TimerStatus {
     WaitingToStart, // break is queued, waiting for user to press space
 }
 
-/// Record of a completed session segment (for in-run history display).
+/// A finished stretch of a phase, either run to zero or skipped.
 #[derive(Debug, Clone)]
-pub struct CompletedSegment {
+pub struct Segment {
     pub phase: Phase,
-    pub duration_secs: u64,
+    /// Time actually spent running (pauses excluded).
+    pub elapsed: Duration,
+    pub started_at: Option<chrono::DateTime<chrono::Local>>,
+    /// True if the timer reached zero, false if it was skipped.
+    pub completed: bool,
     pub task: Option<String>,
 }
 
@@ -47,7 +51,7 @@ pub struct TimerState {
     pub config: Config,
     pub muted: bool,
     pub view_mode: ViewMode,
-    pub completed: Vec<CompletedSegment>,
+    pub completed: Vec<Segment>,
 
     /// Wall-clock instant when the phase started (for history logging).
     pub phase_started_at: Option<chrono::DateTime<chrono::Local>>,
@@ -82,22 +86,30 @@ impl TimerState {
 
     /// Call on every tick (~100ms). Returns true if the timer just hit zero.
     pub fn tick(&mut self) -> bool {
-        if self.status != TimerStatus::Running {
-            self.last_tick = Instant::now();
-            return false;
-        }
-
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_tick);
         self.last_tick = now;
+        self.advance_by(elapsed)
+    }
 
-        if elapsed >= self.remaining {
-            self.remaining = Duration::ZERO;
-            return true; // timer expired
+    /// Count down by `elapsed` if running. Returns true if the timer hit zero.
+    fn advance_by(&mut self, elapsed: Duration) -> bool {
+        if self.status != TimerStatus::Running {
+            return false;
         }
-
         self.remaining = self.remaining.saturating_sub(elapsed);
-        false
+        self.remaining.is_zero()
+    }
+
+    /// 1-based position of the current (or just finished) pomodoro in the
+    /// long-break cycle.
+    pub fn cycle_position(&self) -> u32 {
+        let every = self.config.long_break_every;
+        if self.phase == Phase::Work {
+            self.session_count % every + 1
+        } else {
+            self.session_count.saturating_sub(1) % every + 1
+        }
     }
 
     /// Progress from 0.0 (just started) to 1.0 (complete).
@@ -132,50 +144,49 @@ impl TimerState {
         }
     }
 
-    /// Called when the current phase timer hits zero. Transitions to next phase.
-    pub fn advance_phase(&mut self) {
-        // Record the completed segment
-        self.completed.push(CompletedSegment {
-            phase: self.phase,
-            duration_secs: self.total.as_secs(),
-            task: self.config.task.clone(),
-        });
+    /// Call when `tick` returns true.
+    pub fn complete(&mut self) -> Segment {
+        self.finish(true)
+    }
 
-        match self.phase {
-            Phase::Work => {
-                self.session_count += 1;
-                // Determine break type
-                let next_phase =
-                    if self.session_count % self.config.long_break_every == 0 {
-                        Phase::LongBreak
-                    } else {
-                        Phase::ShortBreak
-                    };
-                let break_dur = match next_phase {
-                    Phase::ShortBreak => {
-                        Duration::from_secs(self.config.short_break as u64 * 60)
-                    }
-                    Phase::LongBreak => {
-                        Duration::from_secs(self.config.long_break as u64 * 60)
-                    }
-                    _ => unreachable!(),
-                };
-                self.phase = next_phase;
-                self.remaining = break_dur;
-                self.total = break_dur;
-                self.status = TimerStatus::WaitingToStart;
-                self.phase_started_at = None;
-            }
-            Phase::ShortBreak | Phase::LongBreak => {
-                let work_dur =
-                    Duration::from_secs(self.config.work_minutes as u64 * 60);
-                self.phase = Phase::Work;
-                self.remaining = work_dur;
-                self.total = work_dur;
-                self.status = TimerStatus::WaitingToStart;
-                self.phase_started_at = None;
-            }
+    /// Record the current segment and queue the next phase. Only completed
+    /// work counts toward the long break.
+    fn finish(&mut self, completed: bool) -> Segment {
+        let segment = Segment {
+            phase: self.phase,
+            elapsed: self.total.saturating_sub(self.remaining),
+            started_at: self.phase_started_at,
+            completed,
+            task: self.config.task.clone(),
+        };
+        if !segment.elapsed.is_zero() {
+            self.completed.push(segment.clone());
         }
+
+        let (next_phase, minutes) = if self.phase.is_break() {
+            (Phase::Work, self.config.work_minutes)
+        } else {
+            if completed {
+                self.session_count += 1;
+            }
+            if completed
+                && self
+                    .session_count
+                    .is_multiple_of(self.config.long_break_every)
+            {
+                (Phase::LongBreak, self.config.long_break)
+            } else {
+                (Phase::ShortBreak, self.config.short_break)
+            }
+        };
+        let duration = Duration::from_secs(minutes as u64 * 60);
+        self.phase = next_phase;
+        self.remaining = duration;
+        self.total = duration;
+        self.status = TimerStatus::WaitingToStart;
+        self.phase_started_at = None;
+
+        segment
     }
 
     pub fn add_minutes(&mut self, mins: u32) {
@@ -191,19 +202,14 @@ impl TimerState {
         self.phase_started_at = Some(chrono::Local::now());
     }
 
-    pub fn skip_to_break(&mut self) {
-        // End current work, go to break
-        if self.phase == Phase::Work {
-            self.remaining = Duration::ZERO;
-            // advance_phase will be called by the main loop
-        }
+    /// End the current work phase early. None if not in a work phase.
+    pub fn skip_to_break(&mut self) -> Option<Segment> {
+        (self.phase == Phase::Work).then(|| self.finish(false))
     }
 
-    pub fn skip_to_work(&mut self) {
-        // End current break, go to work
-        if self.phase.is_break() {
-            self.remaining = Duration::ZERO;
-        }
+    /// End the current break early. None if not on a break.
+    pub fn skip_to_work(&mut self) -> Option<Segment> {
+        self.phase.is_break().then(|| self.finish(false))
     }
 
     pub fn toggle_view(&mut self) {
@@ -215,5 +221,82 @@ impl TimerState {
 
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mins(m: u64) -> Duration {
+        Duration::from_secs(m * 60)
+    }
+
+    fn state() -> TimerState {
+        TimerState::new(Config::default())
+    }
+
+    fn run_phase(s: &mut TimerState) -> Segment {
+        if s.status == TimerStatus::WaitingToStart {
+            s.toggle_pause();
+        }
+        assert!(s.advance_by(s.remaining));
+        s.complete()
+    }
+
+    #[test]
+    fn skipped_work_reports_only_elapsed_time() {
+        let mut s = state();
+        s.advance_by(mins(3));
+        let seg = s.skip_to_break().unwrap();
+        assert!(!seg.completed);
+        assert_eq!(seg.elapsed, mins(3));
+        assert_eq!(s.session_count, 0);
+        assert_eq!(s.phase, Phase::ShortBreak);
+    }
+
+    #[test]
+    fn skip_while_paused_transitions_immediately() {
+        let mut s = state();
+        s.advance_by(mins(2));
+        s.toggle_pause();
+        s.advance_by(mins(10));
+        let seg = s.skip_to_break().unwrap();
+        assert_eq!(seg.elapsed, mins(2));
+        assert_eq!(s.status, TimerStatus::WaitingToStart);
+    }
+
+    #[test]
+    fn skipping_a_queued_phase_records_nothing() {
+        let mut s = state();
+        run_phase(&mut s);
+        let seg = s.skip_to_work().unwrap();
+        assert!(seg.elapsed.is_zero());
+        assert_eq!(s.completed.len(), 1);
+        assert_eq!(s.phase, Phase::Work);
+    }
+
+    #[test]
+    fn skip_ignores_the_wrong_phase() {
+        let mut s = state();
+        assert!(s.skip_to_work().is_none());
+        assert_eq!(s.phase, Phase::Work);
+    }
+
+    #[test]
+    fn long_break_follows_every_fourth_completed_pomodoro() {
+        let mut s = state();
+        for n in 1..=8 {
+            assert_eq!(s.cycle_position(), (n - 1) % 4 + 1);
+            run_phase(&mut s);
+            let expected = if n % 4 == 0 {
+                Phase::LongBreak
+            } else {
+                Phase::ShortBreak
+            };
+            assert_eq!(s.phase, expected);
+            assert_eq!(s.cycle_position(), (n - 1) % 4 + 1);
+            run_phase(&mut s);
+        }
     }
 }

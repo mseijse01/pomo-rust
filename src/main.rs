@@ -8,17 +8,11 @@ mod timer;
 mod ui;
 
 use clap::{Parser, Subcommand};
-use crossterm::{
-    execute,
-    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
-};
-use ratatui::backend::CrosstermBackend;
-use ratatui::Terminal;
-use std::io;
+use ratatui::DefaultTerminal;
 use std::time::Duration;
 
 use config::{Config, NotifyMode};
-use timer::{Phase, TimerState};
+use timer::{Phase, Segment, TimerState};
 
 #[derive(Parser)]
 #[command(name = "pomo", about = "Terminal pomodoro timer with stats & tasks")]
@@ -27,24 +21,28 @@ struct Cli {
     command: Option<Commands>,
 
     /// Work duration in minutes
-    #[arg(short = 'w', long, default_value_t = 25)]
+    #[arg(short = 'w', long, default_value_t = 25,
+          value_parser = clap::value_parser!(u32).range(1..))]
     work: u32,
 
     /// Short break in minutes
-    #[arg(short = 's', long = "short-break", default_value_t = 5)]
+    #[arg(short = 's', long = "short-break", default_value_t = 5,
+          value_parser = clap::value_parser!(u32).range(1..))]
     short_break: u32,
 
     /// Long break in minutes
-    #[arg(short = 'l', long = "long-break", default_value_t = 15)]
+    #[arg(short = 'l', long = "long-break", default_value_t = 15,
+          value_parser = clap::value_parser!(u32).range(1..))]
     long_break: u32,
 
     /// Long break every N pomodoros
-    #[arg(short = 'e', long = "every", default_value_t = 4)]
+    #[arg(short = 'e', long = "every", default_value_t = 4,
+          value_parser = clap::value_parser!(u32).range(1..))]
     every: u32,
 
     /// Notification mode: both, sound, desktop, none
-    #[arg(short = 'n', long = "notify", default_value = "both")]
-    notify: String,
+    #[arg(short = 'n', long = "notify", value_enum, default_value_t = NotifyMode::Both)]
+    notify: NotifyMode,
 
     /// Link this pomodoro to a task
     #[arg(short = 't', long = "task")]
@@ -135,8 +133,8 @@ fn main() -> anyhow::Result<()> {
                 println!("No sessions logged yet.");
             } else {
                 println!(
-                    "\n{:<12} {:<6} {:<6} {:>7} {:>7}  {}",
-                    "Date", "Start", "End", "Focus", "Break", "Task"
+                    "\n{:<12} {:<6} {:<6} {:>7} {:>7}  Task",
+                    "Date", "Start", "End", "Focus", "Break"
                 );
                 println!("{}", "-".repeat(60));
                 for r in records.iter().rev().take(20) {
@@ -150,16 +148,12 @@ fn main() -> anyhow::Result<()> {
         }
         None => {
             // Timer mode
-            let notify_mode: NotifyMode = cli
-                .notify
-                .parse()
-                .unwrap_or(NotifyMode::Both);
             let config = Config {
                 work_minutes: cli.work,
                 short_break: cli.short_break,
                 long_break: cli.long_break,
                 long_break_every: cli.every,
-                notify_mode,
+                notify_mode: cli.notify,
                 task: cli.task,
             };
             run_timer(config)?;
@@ -170,27 +164,21 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn run_timer(config: Config) -> anyhow::Result<()> {
-    // Setup terminal
-    enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
+    // try_init also installs a panic hook that restores the terminal.
+    let mut terminal = ratatui::try_init()?;
 
     let args_str = String::new(); // Could reconstruct from config, but not critical
     let mut state = TimerState::new(config);
 
     let result = run_timer_loop(&mut terminal, &mut state, &args_str);
 
-    // Restore terminal
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    ratatui::try_restore()?;
 
     result
 }
 
 fn run_timer_loop(
-    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    terminal: &mut DefaultTerminal,
     state: &mut TimerState,
     args_str: &str,
 ) -> anyhow::Result<()> {
@@ -200,64 +188,71 @@ fn run_timer_loop(
 
         // Poll input
         if let Some(action) = input::poll_action(Duration::from_millis(100))? {
-            match action {
+            let skipped = match action {
                 input::Action::Quit => break,
-                input::Action::TogglePause => state.toggle_pause(),
-                input::Action::ToggleView => state.toggle_view(),
                 input::Action::SkipToBreak => state.skip_to_break(),
                 input::Action::SkipToWork => state.skip_to_work(),
-                input::Action::Restart => state.restart(),
-                input::Action::ToggleMute => state.toggle_mute(),
-                input::Action::AddMinutes(m) => state.add_minutes(m),
+                input::Action::TogglePause => {
+                    state.toggle_pause();
+                    None
+                }
+                input::Action::ToggleView => {
+                    state.toggle_view();
+                    None
+                }
+                input::Action::Restart => {
+                    state.restart();
+                    None
+                }
+                input::Action::ToggleMute => {
+                    state.toggle_mute();
+                    None
+                }
+                input::Action::AddMinutes(m) => {
+                    state.add_minutes(m);
+                    None
+                }
+            };
+            // Skipped phases are logged, but raise no alert and no task credit.
+            if let Some(segment) = skipped {
+                log_session(&segment, args_str)?;
             }
         }
 
         // Tick
-        let expired = state.tick();
-        if expired {
-            // Log the completed session
-            log_session(state, args_str)?;
+        if state.tick() {
+            let segment = state.complete();
+            log_session(&segment, args_str)?;
 
-            // Notify
-            if !state.muted {
-                let (title, body, sound) = match state.phase {
-                    Phase::Work => (
-                        "Work Complete!",
-                        "Time for a break.",
-                        "tada.wav",
-                    ),
-                    Phase::ShortBreak | Phase::LongBreak => (
-                        "Break Over!",
-                        "Back to work.",
-                        "chimes.wav",
-                    ),
-                };
-                notification::notify(&state.config.notify_mode, title, body, sound);
-                notification::beep();
-            }
+            let event = if segment.phase == Phase::Work {
+                notification::Event::WorkDone
+            } else {
+                notification::Event::BreakDone
+            };
+            notification::notify(&state.config.notify_mode, state.muted, event);
 
             // If work just finished, increment task actual count
-            if state.phase == Phase::Work {
-                if let Some(ref task_name) = state.config.task {
-                    let _ = tasks::increment_actual(task_name);
-                }
+            if segment.phase == Phase::Work
+                && let Some(ref task_name) = segment.task
+            {
+                let _ = tasks::increment_actual(task_name);
             }
-
-            // Advance to next phase
-            state.advance_phase();
         }
     }
     Ok(())
 }
 
-fn log_session(state: &TimerState, args_str: &str) -> anyhow::Result<()> {
-    let now = chrono::Local::now();
-    let start_time = state
-        .phase_started_at
-        .unwrap_or(now);
-    let duration_min = state.total.as_secs_f64() / 60.0;
+fn log_session(segment: &Segment, args_str: &str) -> anyhow::Result<()> {
+    let duration_min = (segment.elapsed.as_secs_f64() / 60.0 * 10.0).round() / 10.0;
+    // Too short to show up at 0.1 minute precision
+    if duration_min == 0.0 {
+        return Ok(());
+    }
 
-    let (focus, brk) = if state.phase == Phase::Work {
+    let now = chrono::Local::now();
+    let start_time = segment.started_at.unwrap_or(now);
+
+    let (focus, brk) = if segment.phase == Phase::Work {
         (duration_min, 0.0)
     } else {
         (0.0, duration_min)
@@ -267,10 +262,10 @@ fn log_session(state: &TimerState, args_str: &str) -> anyhow::Result<()> {
         date: start_time.format("%Y-%m-%d").to_string(),
         start: start_time.format("%H:%M").to_string(),
         end: now.format("%H:%M").to_string(),
-        minutes: (duration_min * 10.0).round() / 10.0,
-        focus_min: (focus * 10.0).round() / 10.0,
-        break_min: (brk * 10.0).round() / 10.0,
-        task: state.config.task.clone().unwrap_or_default(),
+        minutes: duration_min,
+        focus_min: focus,
+        break_min: brk,
+        task: segment.task.clone().unwrap_or_default(),
         args: args_str.to_string(),
     };
 

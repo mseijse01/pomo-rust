@@ -1,4 +1,3 @@
-use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -43,23 +42,8 @@ pub fn load_history() -> anyhow::Result<Vec<SessionRecord>> {
     }
     let mut rdr = csv::Reader::from_path(&path)?;
     let mut records = Vec::new();
-    for result in rdr.deserialize() {
-        if let Ok(rec) = result {
-            records.push(rec);
-        }
+    for rec in rdr.deserialize().flatten() {
+        records.push(rec);
     }
     Ok(records)
-}
-
-pub fn load_history_since(since: NaiveDate) -> anyhow::Result<Vec<SessionRecord>> {
-    let all = load_history()?;
-    let filtered = all
-        .into_iter()
-        .filter(|r| {
-            NaiveDate::parse_from_str(&r.date, "%Y-%m-%d")
-                .map(|d| d >= since)
-                .unwrap_or(false)
-        })
-        .collect();
-    Ok(filtered)
 }

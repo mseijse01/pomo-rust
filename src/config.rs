@@ -1,24 +1,11 @@
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, clap::ValueEnum)]
 pub enum NotifyMode {
     Both,
     Sound,
     Desktop,
     None,
-}
-
-impl std::str::FromStr for NotifyMode {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "both" => Ok(NotifyMode::Both),
-            "sound" => Ok(NotifyMode::Sound),
-            "desktop" => Ok(NotifyMode::Desktop),
-            "none" => Ok(NotifyMode::None),
-            other => Err(format!("unknown notify mode: {other}")),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -44,9 +31,12 @@ impl Default for Config {
     }
 }
 
-/// Returns the data directory: `%APPDATA%\pomo` on Windows.
+/// Returns the data directory: `POMO_DATA_DIR` if set, otherwise
+/// `%APPDATA%\pomo` on Windows or the platform data directory.
 pub fn data_dir() -> PathBuf {
-    if let Some(app_data) = std::env::var_os("APPDATA") {
+    if let Some(dir) = std::env::var_os("POMO_DATA_DIR") {
+        PathBuf::from(dir)
+    } else if let Some(app_data) = std::env::var_os("APPDATA") {
         PathBuf::from(app_data).join("pomo")
     } else if let Some(proj) = directories::ProjectDirs::from("", "", "pomo") {
         proj.data_dir().to_path_buf()
