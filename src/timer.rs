@@ -93,7 +93,7 @@ impl TimerState {
     }
 
     /// Count down by `elapsed` if running. Returns true if the timer hit zero.
-    fn advance_by(&mut self, elapsed: Duration) -> bool {
+    pub(crate) fn advance_by(&mut self, elapsed: Duration) -> bool {
         if self.status != TimerStatus::Running {
             return false;
         }

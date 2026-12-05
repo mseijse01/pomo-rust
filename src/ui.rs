@@ -332,3 +332,65 @@ fn centered_rect_vertical(area: Rect, height: u16) -> Rect {
         height,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    /// Draw `state` on a `width` x `height` screen and return its text rows.
+    fn render(state: &TimerState, width: u16, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| draw(f, state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    fn screen(state: &TimerState, width: u16, height: u16) -> String {
+        render(state, width, height).join("\n")
+    }
+
+    #[test]
+    fn digit_view_shows_phase_counter_and_full_help_at_80x24() {
+        let state = TimerState::new(Config {
+            task: Some("Email".to_string()),
+            ..Config::default()
+        });
+        let text = screen(&state, 80, 24);
+        assert!(text.contains("WORK  (Pomodoro 1/4)"), "{text}");
+        assert!(text.contains("Task: Email"));
+        assert!(text.contains("q quit"), "help line cut off:\n{text}");
+        assert!(text.contains("█████"), "big digits missing");
+    }
+
+    #[test]
+    fn progress_view_shows_time_and_phase() {
+        let mut state = TimerState::new(Config::default());
+        state.toggle_view();
+        let text = screen(&state, 80, 24);
+        assert!(text.contains("25:00    WORK  1/4"), "{text}");
+    }
+
+    #[test]
+    fn skipped_segments_are_marked_in_history() {
+        let mut state = TimerState::new(Config::default());
+        state.advance_by(std::time::Duration::from_secs(90));
+        state.skip_to_break();
+        let text = screen(&state, 80, 24);
+        assert!(text.contains("skipped"), "{text}");
+    }
+
+    #[test]
+    fn tiny_terminals_do_not_panic() {
+        let mut state = TimerState::new(Config::default());
+        for _ in 0..2 {
+            for (w, h) in [(1, 1), (10, 3), (20, 5), (40, 10), (200, 60)] {
+                render(&state, w, h);
+            }
+            state.toggle_view();
+        }
+    }
+}

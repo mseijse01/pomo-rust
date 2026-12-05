@@ -1,6 +1,7 @@
 mod config;
 mod history;
 mod input;
+mod names;
 mod notification;
 mod stats;
 mod tasks;
@@ -132,8 +133,11 @@ fn main() -> anyhow::Result<()> {
             }
         },
         Some(Commands::History) => {
-            let records = history::load_history()?;
-            if records.is_empty() {
+            let history = history::load_history()?;
+            if let Some(warning) = history.warning() {
+                eprintln!("{warning}");
+            }
+            if history.records.is_empty() {
                 println!("No sessions logged yet.");
             } else {
                 println!(
@@ -141,10 +145,15 @@ fn main() -> anyhow::Result<()> {
                     "Date", "Start", "End", "Focus", "Break"
                 );
                 println!("{}", "-".repeat(60));
-                for r in records.iter().rev().take(20) {
+                for r in history.records.iter().rev().take(20) {
                     println!(
-                        "{:<12} {:<6} {:<6} {:>5.1}m {:>5.1}m  {}",
-                        r.date, r.start, r.end, r.focus_min, r.break_min, r.task
+                        "{:<12} {:<6} {:<6} {:>6.1}m {:>6.1}m  {}",
+                        r.date.to_string(),
+                        r.start,
+                        r.end,
+                        r.focus_min,
+                        r.break_min,
+                        r.task
                     );
                 }
                 println!();
@@ -158,13 +167,25 @@ fn main() -> anyhow::Result<()> {
                 long_break: cli.long_break,
                 long_break_every: cli.every,
                 notify_mode: cli.notify,
-                task: cli.task,
+                task: cli.task.as_deref().map(resolve_task).transpose()?,
             };
             run_timer(config)?;
         }
     }
 
     Ok(())
+}
+
+/// Resolve `--task` before the timer starts, so a typo or an ambiguous name
+/// is reported up front rather than silently earning no credit.
+fn resolve_task(query: &str) -> anyhow::Result<String> {
+    let (name, is_task) = tasks::resolve_timer_task(query)?;
+    if !is_task {
+        eprintln!(
+            "note: no open task matches \"{name}\"; sessions are logged under that name without task credit."
+        );
+    }
+    Ok(name)
 }
 
 fn run_timer(config: Config) -> anyhow::Result<()> {
@@ -267,7 +288,7 @@ fn log_session(segment: &Segment, args_str: &str) -> anyhow::Result<()> {
     };
 
     let record = history::SessionRecord {
-        date: start_time.format("%Y-%m-%d").to_string(),
+        date: start_time.date_naive(),
         start: start_time.format("%H:%M").to_string(),
         end: now.format("%H:%M").to_string(),
         minutes: duration_min,
