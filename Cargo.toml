@@ -2,7 +2,13 @@
 name = "pomo"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "A terminal pomodoro timer with rich stats and task management"
+license = "MIT"
+repository = "https://github.com/mseijse01/pomo-rust"
+readme = "README.md"
+keywords = ["pomodoro", "timer", "tui", "productivity", "cli"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 ratatui = "0.29"
@@ -15,8 +21,7 @@ chrono = { version = "0.4", features = ["serde"] }
 directories = "6"
 anyhow = "1.0.105"
 
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.58", features = [
-    "Win32_Media_Audio",
-    "Win32_Media",
-] }
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
