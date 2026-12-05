@@ -51,7 +51,7 @@ Breaks and the next work session wait for you to press space.
 | `m` | Mute sounds |
 | `q` / `esc` / `ctrl+c` | Quit |
 
-Skipping logs only the time you actually spent, and doesn't count toward the long break or the task.
+Skipping or quitting mid-session logs only the time you actually spent, and doesn't count toward the long break or the task.
 
 ### Tasks
 

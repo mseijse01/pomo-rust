@@ -189,7 +189,11 @@ fn run_timer_loop(
         // Poll input
         if let Some(action) = input::poll_action(Duration::from_millis(100))? {
             let skipped = match action {
-                input::Action::Quit => break,
+                input::Action::Quit => {
+                    // Keep the partial session in history, like a skip
+                    log_session(&state.stop(), args_str)?;
+                    break;
+                }
                 input::Action::SkipToBreak => state.skip_to_break(),
                 input::Action::SkipToWork => state.skip_to_work(),
                 input::Action::TogglePause => {
@@ -213,7 +217,7 @@ fn run_timer_loop(
                     None
                 }
             };
-            // Skipped phases are logged, but raise no alert and no task credit.
+            // Skipped phases are logged, but raise no alert and get no task credit.
             if let Some(segment) = skipped {
                 log_session(&segment, args_str)?;
             }
