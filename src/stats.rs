@@ -1,265 +1,548 @@
-use chrono::{Local, NaiveDate};
-use std::collections::HashMap;
+use chrono::{Days, Local, NaiveDate};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+use std::io::IsTerminal;
 
 use crate::history::{self, SessionRecord};
+use crate::names::{self, Match};
 
-/// Fold with this instead of `sum()`: an empty f64 sum is -0.0, which prints as "-0".
-fn add(acc: f64, x: f64) -> f64 {
-    acc + x
+/// Focus and break minutes over a set of history rows.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Totals {
+    pub focus: f64,
+    pub brk: f64,
+    /// Rows with any focus time (partial ones included)
+    pub focus_sessions: usize,
+}
+
+impl Totals {
+    // Folding from 0.0 also avoids sum()'s -0.0 for no rows, which prints as "-0"
+    fn of<'a>(rows: impl Iterator<Item = &'a SessionRecord>) -> Self {
+        rows.fold(Self::default(), |mut t, r| {
+            t.focus += r.focus_min;
+            t.brk += r.break_min;
+            if r.focus_min > 0.0 {
+                t.focus_sessions += 1;
+            }
+            t
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Day {
+    pub date: NaiveDate,
+    pub focus: f64,
+    pub brk: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Records {
+    pub avg_per_day: f64,
+    pub avg_per_session: f64,
+    pub best_day: NaiveDate,
+    pub best_day_focus: f64,
+    pub longest: f64,
+    /// Start hour with the most focus, and those minutes
+    pub peak_hour: Option<(u32, f64)>,
+    /// Percent of focus in morning, afternoon, evening, night
+    pub time_split: Option<[f64; 4]>,
+}
+
+/// Everything `pomo stats` shows, computed for a given day.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Summary {
+    pub today: Totals,
+    pub week: Totals,
+    pub all: Totals,
+    pub current_streak: u32,
+    pub best_streak: u32,
+    /// Oldest first, ending today
+    pub last_7_days: Vec<Day>,
+    /// None when there is no focus time at all
+    pub records: Option<Records>,
+}
+
+pub fn summarize(rows: &[&SessionRecord], today: NaiveDate) -> Summary {
+    let on = |date: NaiveDate| Totals::of(rows.iter().copied().filter(move |r| r.date == date));
+    let week_start = today - Days::new(6);
+    let all = Totals::of(rows.iter().copied());
+    let active: BTreeSet<NaiveDate> = rows
+        .iter()
+        .filter(|r| r.focus_min > 0.0)
+        .map(|r| r.date)
+        .collect();
+    let (current_streak, best_streak) = streaks(&active, today);
+
+    Summary {
+        today: on(today),
+        week: Totals::of(
+            rows.iter()
+                .copied()
+                .filter(|r| r.date >= week_start && r.date <= today),
+        ),
+        all,
+        current_streak,
+        best_streak,
+        last_7_days: (0..7)
+            .rev()
+            .map(|back| {
+                let date = today - Days::new(back);
+                let t = on(date);
+                Day {
+                    date,
+                    focus: t.focus,
+                    brk: t.brk,
+                }
+            })
+            .collect(),
+        records: records(rows, &active, all),
+    }
+}
+
+/// (current, best) runs of consecutive days with focus. The current streak
+/// is still alive if the last active day is today or yesterday.
+fn streaks(active: &BTreeSet<NaiveDate>, today: NaiveDate) -> (u32, u32) {
+    let (mut best, mut run) = (0, 0);
+    let mut prev: Option<NaiveDate> = None;
+    for &day in active {
+        run = match prev {
+            Some(p) if (day - p).num_days() == 1 => run + 1,
+            _ => 1,
+        };
+        best = best.max(run);
+        prev = Some(day);
+    }
+    let current = match prev {
+        Some(last) if (0..=1).contains(&(today - last).num_days()) => run,
+        _ => 0,
+    };
+    (current, best)
+}
+
+fn records(rows: &[&SessionRecord], active: &BTreeSet<NaiveDate>, all: Totals) -> Option<Records> {
+    let focus_rows: Vec<&SessionRecord> =
+        rows.iter().copied().filter(|r| r.focus_min > 0.0).collect();
+    if focus_rows.is_empty() {
+        return None;
+    }
+
+    let mut by_day: BTreeMap<NaiveDate, f64> = BTreeMap::new();
+    let mut by_hour: BTreeMap<u32, f64> = BTreeMap::new();
+    let mut split = [0.0; 4];
+    for r in &focus_rows {
+        *by_day.entry(r.date).or_default() += r.focus_min;
+        if let Some(hour) = r.start_hour() {
+            *by_hour.entry(hour).or_default() += r.focus_min;
+            split[part_of_day(hour)] += r.focus_min;
+        }
+    }
+    let (best_day, best_day_focus) = largest(&by_day)?;
+    let timed = split.iter().fold(0.0, |acc, m| acc + m);
+
+    Some(Records {
+        avg_per_day: all.focus / active.len() as f64,
+        avg_per_session: all.focus / focus_rows.len() as f64,
+        best_day,
+        best_day_focus,
+        longest: focus_rows.iter().map(|r| r.focus_min).fold(0.0, f64::max),
+        peak_hour: largest(&by_hour),
+        time_split: (timed > 0.0).then(|| split.map(|m| m * 100.0 / timed)),
+    })
+}
+
+/// Entry with the largest value; the smallest key wins ties.
+fn largest<K: Copy>(map: &BTreeMap<K, f64>) -> Option<(K, f64)> {
+    map.iter().fold(None, |best, (&k, &v)| match best {
+        Some((_, b)) if b >= v => best,
+        _ => Some((k, v)),
+    })
+}
+
+/// Index into the time split: morning 5-11, afternoon 12-16, evening 17-21, night.
+fn part_of_day(hour: u32) -> usize {
+    match hour {
+        5..=11 => 0,
+        12..=16 => 1,
+        17..=21 => 2,
+        _ => 3,
+    }
+}
+
+/// Rows for `stats --task`, matched against task names in history with the
+/// same rule the timer uses. Ok(None) if nothing matches.
+pub fn filter_by_task<'a>(
+    records: &'a [SessionRecord],
+    query: &str,
+) -> anyhow::Result<Option<(&'a str, Vec<&'a SessionRecord>)>> {
+    let names: BTreeSet<&str> = records
+        .iter()
+        .map(|r| r.task.as_str())
+        .filter(|t| !t.is_empty())
+        .collect();
+    match names::resolve(names.iter().map(|n| (*n, *n)), query) {
+        Match::Found(name) => Ok(Some((
+            name,
+            records.iter().filter(|r| r.task == name).collect(),
+        ))),
+        Match::None => Ok(None),
+        Match::Ambiguous(found) => anyhow::bail!(
+            "\"{query}\" matches several tasks in history: {}. Use more of the name.",
+            found.join(", ")
+        ),
+    }
 }
 
 pub fn print_stats(task_filter: Option<&str>) -> anyhow::Result<()> {
-    let all_rows = history::load_history()?;
-    if all_rows.is_empty() {
+    let history = history::load_history()?;
+    if let Some(warning) = history.warning() {
+        eprintln!("{warning}");
+    }
+    if history.records.is_empty() {
         println!("No sessions logged yet. Run 'pomo' for at least 1 minute first.");
         return Ok(());
     }
 
-    let rows: Vec<&SessionRecord> = if let Some(filter) = task_filter {
-        let f = filter.to_lowercase();
-        all_rows
-            .iter()
-            .filter(|r| r.task.to_lowercase().contains(&f))
-            .collect()
-    } else {
-        all_rows.iter().collect()
-    };
-
-    if rows.is_empty() {
-        println!("No sessions found for task filter: {:?}", task_filter);
-        return Ok(());
-    }
-
-    let today_str = Local::now().format("%Y-%m-%d").to_string();
-    let week_cutoff = (Local::now() - chrono::Duration::days(6))
-        .format("%Y-%m-%d")
-        .to_string();
-
-    let today_rows: Vec<&&SessionRecord> = rows.iter().filter(|r| r.date == today_str).collect();
-    let week_rows: Vec<&&SessionRecord> = rows
-        .iter()
-        .filter(|r| r.date.as_str() >= week_cutoff.as_str())
-        .collect();
-
-    let today_focus: f64 = today_rows.iter().map(|r| r.focus_min).fold(0.0, add);
-    let today_break: f64 = today_rows.iter().map(|r| r.break_min).fold(0.0, add);
-    let week_focus: f64 = week_rows.iter().map(|r| r.focus_min).fold(0.0, add);
-    let week_break: f64 = week_rows.iter().map(|r| r.break_min).fold(0.0, add);
-    let all_focus: f64 = rows.iter().map(|r| r.focus_min).fold(0.0, add);
-    let all_break: f64 = rows.iter().map(|r| r.break_min).fold(0.0, add);
-    let all_total = all_focus + all_break;
-
-    // ── Streaks ──
-    let mut active_dates: Vec<NaiveDate> = rows
-        .iter()
-        .filter(|r| r.focus_min > 0.0)
-        .filter_map(|r| NaiveDate::parse_from_str(&r.date, "%Y-%m-%d").ok())
-        .collect();
-    active_dates.sort();
-    active_dates.dedup();
-
-    let (mut best_streak, mut run) = (0u32, 0u32);
-    let mut prev_date: Option<NaiveDate> = None;
-    for &d in &active_dates {
-        if let Some(prev) = prev_date {
-            if (d - prev).num_days() == 1 {
-                run += 1;
-            } else {
-                run = 1;
+    let (label, rows) = match task_filter {
+        None => (None, history.records.iter().collect::<Vec<_>>()),
+        Some(query) => match filter_by_task(&history.records, query)? {
+            Some((name, rows)) => (Some(name), rows),
+            None => {
+                println!("No sessions found for task \"{query}\".");
+                return Ok(());
             }
-        } else {
-            run = 1;
-        }
-        if run > best_streak {
-            best_streak = run;
-        }
-        prev_date = Some(d);
-    }
-
-    let cur_streak = if let Some(&last) = active_dates.last() {
-        let today = Local::now().date_naive();
-        if (today - last).num_days() <= 1 {
-            run
-        } else {
-            0
-        }
-    } else {
-        0
+        },
     };
 
-    // ── Print ──
-    let fill = '\u{2588}';
-    let empty = '\u{2591}';
-    let bar_ch = '\u{2587}';
+    let summary = summarize(&rows, Local::now().date_naive());
+    let recent: Vec<&SessionRecord> = rows.iter().rev().take(5).copied().collect();
+    let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    print!("{}", render(&summary, &recent, label, color)?);
+    Ok(())
+}
 
-    println!();
-    println!("================ POMODORO ANALYTICS ================");
-    if let Some(f) = task_filter {
-        println!("  (filtered: {f})");
+/// ANSI colouring that can be switched off (pipes, NO_COLOR).
+struct Paint(bool);
+
+impl Paint {
+    fn wrap(&self, code: &str, text: &str) -> String {
+        if self.0 {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
     }
-    println!(
-        "Today:      {:>5.1}m focus | {:>4.1}m break ({} sessions)",
-        today_focus,
-        today_break,
-        today_rows.len()
-    );
-    println!(
-        "Last 7d:    {:>5.1}m focus | {:>4.1}m break ({:.1} hrs focus)",
-        week_focus,
-        week_break,
-        week_focus / 60.0
-    );
-    println!(
-        "All-Time:   {:>5.1}m focus | {:>4.1}m break ({:.1} hrs focus)",
-        all_focus,
-        all_break,
-        all_focus / 60.0
-    );
-    println!(
-        "\x1b[32mStreaks:    {}d current | {}d best record\x1b[0m",
-        cur_streak, best_streak
-    );
+}
 
-    // ── Focus vs Break Balance ──
-    println!();
-    println!("\x1b[36m--- Focus vs. Break Balance ---\x1b[0m");
-    if all_total > 0.0 {
-        let focus_pct = (all_focus / all_total) * 100.0;
-        let break_pct = (all_break / all_total) * 100.0;
-        let filled = ((focus_pct / 100.0) * 24.0).round() as usize;
-        let bar: String = std::iter::repeat_n(fill, filled)
-            .chain(std::iter::repeat_n(empty, 24 - filled))
-            .collect();
-        let ratio_str = if all_break > 0.0 {
-            format!("{:.1} : 1", all_focus / all_break)
+fn render(
+    s: &Summary,
+    recent: &[&SessionRecord],
+    task: Option<&str>,
+    color: bool,
+) -> Result<String, std::fmt::Error> {
+    let p = Paint(color);
+    let heading = |title: &str| p.wrap("36", &format!("--- {title} ---"));
+    let mut out = String::new();
+
+    writeln!(out)?;
+    writeln!(out, "================ POMODORO ANALYTICS ================")?;
+    if let Some(task) = task {
+        writeln!(out, "  (task: {task})")?;
+    }
+    writeln!(
+        out,
+        "Today:      {:>5.1}m focus | {:>4.1}m break ({} focus sessions)",
+        s.today.focus, s.today.brk, s.today.focus_sessions
+    )?;
+    for (label, t) in [("Last 7d:", s.week), ("All-Time:", s.all)] {
+        writeln!(
+            out,
+            "{label:<11} {:>5.1}m focus | {:>4.1}m break ({:.1} hrs focus)",
+            t.focus,
+            t.brk,
+            t.focus / 60.0
+        )?;
+    }
+    writeln!(
+        out,
+        "{}",
+        p.wrap(
+            "32",
+            &format!(
+                "Streaks:    {}d current | {}d best record",
+                s.current_streak, s.best_streak
+            )
+        )
+    )?;
+
+    // ── Focus vs break balance ──
+    let total = s.all.focus + s.all.brk;
+    if total > 0.0 {
+        writeln!(out)?;
+        writeln!(out, "{}", heading("Focus vs. Break Balance"))?;
+        let focus_pct = s.all.focus / total * 100.0;
+        let filled = ((focus_pct / 100.0 * 24.0).round() as usize).min(24);
+        let bar: String = "█".repeat(filled) + &"░".repeat(24 - filled);
+        let ratio = if s.all.brk > 0.0 {
+            format!("{:.1} : 1", s.all.focus / s.all.brk)
         } else {
             "All Focus (no breaks logged)".to_string()
         };
-        println!("\x1b[33m[{bar}] {focus_pct:.1}% Focus / {break_pct:.1}% Break\x1b[0m");
-        println!("Ratio:      {ratio_str}  (Standard 25/5 Pomodoro = 5.0 : 1)");
+        writeln!(
+            out,
+            "{}",
+            p.wrap(
+                "33",
+                &format!(
+                    "[{bar}] {focus_pct:.1}% Focus / {:.1}% Break",
+                    100.0 - focus_pct
+                )
+            )
+        )?;
+        writeln!(
+            out,
+            "Ratio:      {ratio}  (Standard 25/5 Pomodoro = 5.0 : 1)"
+        )?;
     }
 
-    // ── 7-Day Focus Bar Chart ──
-    println!();
-    println!("\x1b[36m--- Last 7 Days (Focus) ---\x1b[0m");
-
-    let mut daily: Vec<(String, f64, f64)> = Vec::new();
-    for d in (0..7).rev() {
-        let dt = Local::now().date_naive() - chrono::Duration::days(d);
-        let ds = dt.format("%Y-%m-%d").to_string();
-        let label = dt.format("%a %m-%d").to_string();
-        let f_sum: f64 = rows
-            .iter()
-            .filter(|r| r.date == ds)
-            .map(|r| r.focus_min)
-            .fold(0.0, add);
-        let b_sum: f64 = rows
-            .iter()
-            .filter(|r| r.date == ds)
-            .map(|r| r.break_min)
-            .fold(0.0, add);
-        daily.push((label, f_sum, b_sum));
-    }
-    let max_day = daily
+    // ── Last 7 days ──
+    writeln!(out)?;
+    writeln!(out, "{}", heading("Last 7 Days (Focus)"))?;
+    let max_day = s
+        .last_7_days
         .iter()
-        .map(|(_, f, _)| *f)
-        .fold(0.0_f64, f64::max)
-        .max(1.0);
-
-    for (label, focus, brk) in &daily {
-        let len = ((focus / max_day) * 20.0).round() as usize;
-        let visual = if *focus > 0.0 {
-            std::iter::repeat_n(bar_ch, len.max(1)).collect::<String>()
+        .map(|d| d.focus)
+        .fold(1.0_f64, f64::max);
+    for day in &s.last_7_days {
+        let visual = if day.focus > 0.0 {
+            let len = ((day.focus / max_day) * 20.0).round() as usize;
+            "▇".repeat(len.max(1))
         } else {
             "-".to_string()
         };
-        println!(
-            "{label} | {visual:<20} {:>5.0}m focus (+{:.0}m break)",
-            focus, brk
-        );
+        writeln!(
+            out,
+            "{} | {visual:<20} {:>5.0}m focus (+{:.0}m break)",
+            day.date.format("%a %m-%d"),
+            day.focus,
+            day.brk
+        )?;
     }
 
-    // ── Deep Stats & Records ──
-    println!();
-    println!("\x1b[36m--- Deep Stats & Records ---\x1b[0m");
-
-    let focus_rows: Vec<&&SessionRecord> = rows.iter().filter(|r| r.focus_min > 0.0).collect();
-    if !focus_rows.is_empty() {
-        let active_days = active_dates.len().max(1);
-        let avg_per_day = all_focus / active_days as f64;
-        let avg_per_sess = all_focus / focus_rows.len() as f64;
-        let longest = focus_rows
-            .iter()
-            .map(|r| r.focus_min)
-            .fold(0.0_f64, f64::max);
-
-        // Best day
-        let mut day_sums: HashMap<&str, f64> = HashMap::new();
-        for r in &focus_rows {
-            *day_sums.entry(r.date.as_str()).or_default() += r.focus_min;
+    // ── Records ──
+    if let Some(r) = &s.records {
+        writeln!(out)?;
+        writeln!(out, "{}", heading("Deep Stats & Records"))?;
+        writeln!(
+            out,
+            "Averages:   {:.1}m / active day | {:.1}m / session",
+            r.avg_per_day, r.avg_per_session
+        )?;
+        writeln!(
+            out,
+            "Records:    Best day {} ({:.0}m) | Longest session {:.0}m",
+            r.best_day, r.best_day_focus, r.longest
+        )?;
+        if let Some((hour, minutes)) = r.peak_hour {
+            writeln!(
+                out,
+                "Peak Hour:  {hour:02}:00 - {hour:02}:59 ({minutes:.0}m total focus)"
+            )?;
         }
-        let (best_day, best_day_sum) = day_sums
-            .iter()
-            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
-            .unwrap();
-
-        // Peak hour
-        let mut hour_sums: HashMap<&str, f64> = HashMap::new();
-        for r in &focus_rows {
-            if r.start.len() >= 2 {
-                let hh = &r.start[..2];
-                *hour_sums.entry(hh).or_default() += r.focus_min;
-            }
-        }
-        let (peak_hour, peak_sum) = hour_sums
-            .iter()
-            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
-            .unwrap_or((&"??", &0.0));
-
-        // Time of day split
-        let (mut morning, mut afternoon, mut evening, mut night) = (0.0, 0.0, 0.0, 0.0);
-        for r in &focus_rows {
-            if let Ok(hr) = r.start[..2].parse::<u32>() {
-                let fm = r.focus_min;
-                match hr {
-                    5..=11 => morning += fm,
-                    12..=16 => afternoon += fm,
-                    17..=21 => evening += fm,
-                    _ => night += fm,
-                }
-            }
-        }
-
-        println!("Averages:   {avg_per_day:.1}m / active day | {avg_per_sess:.1}m / session");
-        println!(
-            "Records:    Best day {best_day} ({best_day_sum:.0}m) | Longest session {longest:.0}m"
-        );
-        println!("Peak Hour:  {peak_hour}:00 - {peak_hour}:59 ({peak_sum:.0}m total focus)");
-        if all_focus > 0.0 {
-            println!(
-                "Time Split: Morning {:.0}% | Afternoon {:.0}% | Evening {:.0}% | Night {:.0}%",
-                (morning / all_focus) * 100.0,
-                (afternoon / all_focus) * 100.0,
-                (evening / all_focus) * 100.0,
-                (night / all_focus) * 100.0
-            );
+        if let Some([morning, afternoon, evening, night]) = r.time_split {
+            writeln!(
+                out,
+                "Time Split: Morning {morning:.0}% | Afternoon {afternoon:.0}% | Evening {evening:.0}% | Night {night:.0}%"
+            )?;
         }
     }
 
-    // ── Recent Sessions ──
-    println!();
-    println!("\x1b[36m--- Recent Sessions ---\x1b[0m");
-    println!(
+    // ── Recent sessions ──
+    writeln!(out)?;
+    writeln!(out, "{}", heading("Recent Sessions"))?;
+    writeln!(
+        out,
         "{:<12} {:<6} {:<6} {:>7} {:>7}  Task",
         "Date", "Start", "End", "Focus", "Break"
-    );
-    for r in rows.iter().rev().take(5) {
-        println!(
-            "{:<12} {:<6} {:<6} {:>5.1}m {:>5.1}m  {}",
-            r.date, r.start, r.end, r.focus_min, r.break_min, r.task
-        );
+    )?;
+    for r in recent {
+        writeln!(
+            out,
+            "{:<12} {:<6} {:<6} {:>6.1}m {:>6.1}m  {}",
+            r.date.to_string(),
+            r.start,
+            r.end,
+            r.focus_min,
+            r.break_min,
+            r.task
+        )?;
     }
-    println!();
+    writeln!(out)?;
+    Ok(out)
+}
 
-    Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TODAY: &str = "2026-12-05";
+
+    fn day(back: u64) -> NaiveDate {
+        TODAY.parse::<NaiveDate>().unwrap() - Days::new(back)
+    }
+
+    fn work(back: u64, start: &str, minutes: f64, task: &str) -> SessionRecord {
+        SessionRecord {
+            date: day(back),
+            start: start.to_string(),
+            end: String::new(),
+            minutes,
+            focus_min: minutes,
+            break_min: 0.0,
+            task: task.to_string(),
+            args: String::new(),
+        }
+    }
+
+    fn rest(back: u64, minutes: f64) -> SessionRecord {
+        SessionRecord {
+            focus_min: 0.0,
+            break_min: minutes,
+            ..work(back, "10:00", minutes, "")
+        }
+    }
+
+    fn summary(rows: &[SessionRecord]) -> Summary {
+        summarize(&rows.iter().collect::<Vec<_>>(), day(0))
+    }
+
+    #[test]
+    fn totals_cover_today_week_and_all_time() {
+        let s = summary(&[
+            work(0, "09:00", 25.0, ""),
+            rest(0, 5.0),
+            work(6, "09:00", 50.0, ""),
+            work(7, "09:00", 10.0, ""),
+            work(400, "09:00", 1.0, ""),
+        ]);
+        assert_eq!(
+            s.today,
+            Totals {
+                focus: 25.0,
+                brk: 5.0,
+                focus_sessions: 1
+            }
+        );
+        assert_eq!(s.week.focus, 75.0);
+        assert_eq!(s.all.focus, 86.0);
+        assert_eq!(s.last_7_days.len(), 7);
+        assert_eq!(s.last_7_days[0].date, day(6));
+        assert_eq!(s.last_7_days[0].focus, 50.0);
+        assert_eq!(s.last_7_days[6].brk, 5.0);
+    }
+
+    #[test]
+    fn empty_days_are_positive_zero() {
+        let s = summary(&[work(3, "09:00", 25.0, "")]);
+        assert!(s.today.focus.is_sign_positive());
+        assert!(s.last_7_days.iter().all(|d| d.brk.is_sign_positive()));
+    }
+
+    #[test]
+    fn streak_continues_through_yesterday() {
+        // Active 1..=3 days ago and 6..=9 days ago, but not today
+        let rows: Vec<_> = [1, 2, 3, 6, 7, 8, 9]
+            .into_iter()
+            .map(|b| work(b, "09:00", 25.0, ""))
+            .collect();
+        let s = summary(&rows);
+        assert_eq!((s.current_streak, s.best_streak), (3, 4));
+    }
+
+    #[test]
+    fn streak_breaks_after_a_missed_day() {
+        let s = summary(&[work(2, "09:00", 25.0, ""), work(3, "09:00", 25.0, "")]);
+        assert_eq!((s.current_streak, s.best_streak), (0, 2));
+    }
+
+    #[test]
+    fn break_only_days_do_not_count_as_active() {
+        let s = summary(&[rest(0, 5.0)]);
+        assert_eq!((s.current_streak, s.best_streak), (0, 0));
+        assert!(s.records.is_none());
+    }
+
+    #[test]
+    fn records_pick_best_day_peak_hour_and_split() {
+        let s = summary(&[
+            work(0, "09:00", 25.0, ""),
+            work(0, "14:30", 50.0, ""),
+            work(1, "14:00", 25.0, ""),
+            work(1, "23:00", 25.0, ""),
+        ]);
+        let r = s.records.unwrap();
+        assert_eq!(r.best_day, day(0));
+        assert_eq!(r.best_day_focus, 75.0);
+        assert_eq!(r.longest, 50.0);
+        assert_eq!(r.peak_hour, Some((14, 75.0)));
+        assert_eq!(r.avg_per_day, 62.5);
+        assert_eq!(r.avg_per_session, 31.25);
+        assert_eq!(r.time_split, Some([20.0, 60.0, 0.0, 20.0]));
+    }
+
+    #[test]
+    fn ties_go_to_the_earliest_day_and_hour() {
+        let r = summary(&[work(1, "15:00", 25.0, ""), work(0, "09:00", 25.0, "")])
+            .records
+            .unwrap();
+        assert_eq!(r.best_day, day(1));
+        assert_eq!(r.peak_hour, Some((9, 25.0)));
+    }
+
+    #[test]
+    fn unreadable_start_times_are_left_out_of_hour_stats() {
+        let r = summary(&[work(0, "", 25.0, ""), work(0, "é", 10.0, "")])
+            .records
+            .unwrap();
+        assert_eq!(r.peak_hour, None);
+        assert_eq!(r.time_split, None);
+        assert_eq!(r.longest, 25.0);
+    }
+
+    #[test]
+    fn task_filter_uses_the_shared_matching_rule() {
+        let rows = [
+            work(0, "09:00", 25.0, "Write docs"),
+            work(0, "10:00", 25.0, "Write docs for API"),
+            work(0, "11:00", 25.0, "Email"),
+            rest(0, 5.0),
+        ];
+        let (name, found) = filter_by_task(&rows, "write docs").unwrap().unwrap();
+        assert_eq!((name, found.len()), ("Write docs", 1));
+        let (name, _) = filter_by_task(&rows, "mail").unwrap().unwrap();
+        assert_eq!(name, "Email");
+        assert!(filter_by_task(&rows, "nothing").unwrap().is_none());
+        let err = filter_by_task(&rows, "docs").unwrap_err().to_string();
+        assert!(err.contains("Write docs, Write docs for API"), "{err}");
+    }
+
+    #[test]
+    fn plain_render_has_no_colour_codes_or_negative_zeros() {
+        let rows = [work(3, "09:00", 25.0, "Email")];
+        let s = summary(&rows);
+        let text = render(&s, &[&rows[0]], Some("Email"), false).unwrap();
+        assert!(!text.contains('\x1b'));
+        // Dates contain "-0", so look for the minute values specifically
+        assert!(!text.contains(" -0m") && !text.contains("+-0m"), "{text}");
+        assert!(text.contains("(task: Email)"));
+        assert!(text.contains("Today:        0.0m focus"));
+        assert!(text.contains("Streaks:    0d current | 1d best record"));
+    }
+
+    #[test]
+    fn coloured_render_wraps_headings() {
+        let s = summary(&[work(0, "09:00", 25.0, "")]);
+        let text = render(&s, &[], None, true).unwrap();
+        assert!(text.contains("\x1b[36m--- Last 7 Days (Focus) ---\x1b[0m"));
+    }
 }

@@ -62,15 +62,17 @@ pomo task done 1
 pomo task remove 1
 ```
 
-A completed work session started with `-t` adds one to that task's count. The name matches an open task exactly, or the only open task that contains it.
+`-t` matches an open task by its full name or by any part of it that fits only one task, ignoring case. Sessions are logged under the task's full name, and each completed work session adds one to its count. If several tasks match, pomo lists them and doesn't start. A name that matches no task still works as a free-form label, without task credit.
 
 ### Stats and history
 
 ```sh
 pomo stats                  # today, last 7 days, all time, streaks, records, time of day
-pomo stats -t "Write docs"  # filtered by task
+pomo stats -t docs          # one task, matched the same way as the timer's -t
 pomo history                # last 20 sessions
 ```
+
+Unreadable rows in `history.csv` are skipped with a warning. Colours are off when output isn't a terminal or `NO_COLOR` is set.
 
 ## Data
 
