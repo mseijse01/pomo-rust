@@ -202,6 +202,14 @@ impl TimerState {
         self.phase_started_at = Some(chrono::Local::now());
     }
 
+    /// End the current phase because the app is quitting. Elapsed time is
+    /// kept, but the segment counts as interrupted, like a skip.
+    pub fn stop(&mut self) -> Segment {
+        // Count the time since the last tick so nothing is lost on quit
+        self.tick();
+        self.finish(false)
+    }
+
     /// End the current work phase early. None if not in a work phase.
     pub fn skip_to_break(&mut self) -> Option<Segment> {
         (self.phase == Phase::Work).then(|| self.finish(false))
@@ -253,6 +261,32 @@ mod tests {
         assert_eq!(seg.elapsed, mins(3));
         assert_eq!(s.session_count, 0);
         assert_eq!(s.phase, Phase::ShortBreak);
+    }
+
+    #[test]
+    fn quitting_mid_phase_keeps_elapsed_time() {
+        let mut s = state();
+        s.advance_by(mins(3));
+        let seg = s.stop();
+        assert!(!seg.completed);
+        // stop() also counts the real time since the last tick: a few microseconds here
+        assert!(seg.elapsed >= mins(3) && seg.elapsed < mins(3) + Duration::from_secs(1));
+        assert_eq!(s.session_count, 0);
+    }
+
+    #[test]
+    fn quitting_while_paused_ignores_paused_time() {
+        let mut s = state();
+        s.advance_by(mins(4));
+        s.toggle_pause();
+        assert_eq!(s.stop().elapsed, mins(4));
+    }
+
+    #[test]
+    fn quitting_a_queued_phase_records_nothing() {
+        let mut s = state();
+        run_phase(&mut s);
+        assert!(s.stop().elapsed.is_zero());
     }
 
     #[test]
