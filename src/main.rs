@@ -15,7 +15,11 @@ use config::{Config, NotifyMode};
 use timer::{Phase, Segment, TimerState};
 
 #[derive(Parser)]
-#[command(name = "pomo", about = "Terminal pomodoro timer with stats & tasks")]
+#[command(
+    name = "pomo",
+    version,
+    about = "Terminal pomodoro timer with stats & tasks"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
