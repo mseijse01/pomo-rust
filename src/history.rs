@@ -148,6 +148,9 @@ pub fn prepare(path: &Path) -> anyhow::Result<()> {
         }
         wtr.flush()?;
     }
+    // Close history.csv before replacing it: Windows may refuse to replace
+    // a file that is still open
+    drop(rdr);
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
