@@ -214,8 +214,16 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// No trace of an earlier run. A first timer quit within seconds logs no
+/// history but does save the cycle, so that counts too.
 fn is_first_run() -> bool {
-    !history::history_path().exists() && !tasks::tasks_path().exists()
+    [
+        history::history_path(),
+        tasks::tasks_path(),
+        cycle::cycle_path(),
+    ]
+    .iter()
+    .all(|path| !path.exists())
 }
 
 fn print_history() -> anyhow::Result<()> {
