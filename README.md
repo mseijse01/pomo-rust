@@ -74,6 +74,10 @@ pomo history                # last 20 sessions
 
 Unreadable rows in `history.csv` are skipped with a warning. Colours are off when output isn't a terminal or `NO_COLOR` is set.
 
+### Taskbar progress
+
+In Windows Terminal, the taskbar icon shows the timer's progress, turning yellow while paused. Set `POMO_TASKBAR=0` to turn it off, or `POMO_TASKBAR=1` to turn it on in another terminal that supports the `OSC 9;4` progress sequence.
+
 ## Data
 
 History (`history.csv`) and tasks (`tasks.json`) are plain files stored locally:

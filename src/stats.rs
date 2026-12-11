@@ -5,6 +5,7 @@ use std::io::IsTerminal;
 
 use crate::history::{self, SessionRecord};
 use crate::names::{self, Match};
+use crate::theme;
 
 /// Focus and break minutes over a set of history rows.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -241,7 +242,7 @@ fn render(
     color: bool,
 ) -> Result<String, std::fmt::Error> {
     let p = Paint(color);
-    let heading = |title: &str| p.wrap("36", &format!("--- {title} ---"));
+    let heading = |title: &str| p.wrap(&theme::LONG_BREAK.ansi(), &format!("--- {title} ---"));
     let mut out = String::new();
 
     writeln!(out)?;
@@ -267,7 +268,7 @@ fn render(
         out,
         "{}",
         p.wrap(
-            "32",
+            &theme::SHORT_BREAK.ansi(),
             &format!(
                 "Streaks:    {}d current | {}d best record",
                 s.current_streak, s.best_streak
@@ -292,7 +293,7 @@ fn render(
             out,
             "{}",
             p.wrap(
-                "33",
+                &theme::PAUSED.ansi(),
                 &format!(
                     "[{bar}] {focus_pct:.1}% Focus / {:.1}% Break",
                     100.0 - focus_pct
@@ -543,6 +544,6 @@ mod tests {
     fn coloured_render_wraps_headings() {
         let s = summary(&[work(0, "09:00", 25.0, "")]);
         let text = render(&s, &[], None, true).unwrap();
-        assert!(text.contains("\x1b[36m--- Last 7 Days (Focus) ---\x1b[0m"));
+        assert!(text.contains("\x1b[38;5;153m--- Last 7 Days (Focus) ---\x1b[0m"));
     }
 }

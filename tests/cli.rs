@@ -81,7 +81,7 @@ fn task_lifecycle() {
     pomo(&dir).args(["task", "done", "1"]).assert().success();
     pomo(&dir).args(["task", "remove", "2"]).assert().success();
     pomo(&dir).args(["task", "list"]).assert().success().stdout(
-        contains("✓")
+        contains("done")
             .and(contains("Email"))
             .and(contains("Write docs").not()),
     );

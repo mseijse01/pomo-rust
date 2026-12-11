@@ -36,12 +36,21 @@ pub fn notify(mode: &NotifyMode, muted: bool, event: Event) {
 fn spawn_quietly(program: &str, args: &[&str]) {
     use std::process::{Command, Stdio};
 
-    let child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+        .stderr(Stdio::null());
+    // Give the child no console at all. Otherwise it shares ours, and
+    // PowerShell's window handling hides or minimises the user's terminal.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = command.spawn();
     // Reap in the background so the timer never blocks
     if let Ok(mut child) = child {
         std::thread::spawn(move || child.wait());
@@ -74,7 +83,7 @@ mod platform {
     fn powershell(script: &str) {
         spawn_quietly(
             "powershell",
-            &["-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
+            &["-NoProfile", "-NonInteractive", "-Command", script],
         );
     }
 
