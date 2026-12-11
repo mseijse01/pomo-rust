@@ -311,21 +311,36 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
         .borders(Borders::TOP)
         .border_style(faint());
 
-    if state.completed.is_empty() {
-        let empty = Paragraph::new(Line::styled("No completed pomodoros yet", faint()))
+    if state.segments.is_empty() {
+        let empty = Paragraph::new(Line::styled("Nothing logged yet", faint()))
             .alignment(Alignment::Center)
             .block(block);
         frame.render_widget(empty, area);
         return;
     }
 
-    let rows: Vec<Row> = state
-        .completed
+    // Number the pomodoros only, so "#2" is the second pomodoro, not a break
+    let mut pomodoros = 0;
+    let numbers: Vec<String> = state
+        .segments
         .iter()
-        .enumerate()
+        .map(|seg| {
+            if seg.phase == Phase::Work {
+                pomodoros += 1;
+                format!("#{pomodoros}")
+            } else {
+                String::new()
+            }
+        })
+        .collect();
+
+    let rows: Vec<Row> = state
+        .segments
+        .iter()
+        .zip(numbers)
         .rev()
         .take(area.height.saturating_sub(2) as usize)
-        .map(|(i, seg)| {
+        .map(|(seg, number)| {
             // Interrupted segments are dimmed so they don't read as pomodoros
             let (label, color) = match seg.outcome {
                 Outcome::Completed => ("", phase_color(seg.phase)),
@@ -335,7 +350,7 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
             let mins = seg.elapsed.as_secs() / 60;
             let secs = seg.elapsed.as_secs() % 60;
             Row::new(vec![
-                format!("#{}", i + 1),
+                number,
                 format!("{:02}:{:02}", mins, secs),
                 seg.phase.label().to_string(),
                 label.to_string(),
@@ -482,6 +497,30 @@ mod tests {
         state.skip_to_break();
         let text = screen(&state, 80, 24);
         assert!(text.contains("skipped"), "{text}");
+    }
+
+    #[test]
+    fn history_numbers_pomodoros_not_breaks() {
+        let mut state = TimerState::new(Config::default(), None);
+        for _ in 0..2 {
+            // A minute of work, then a minute of break
+            state.advance_by(std::time::Duration::from_secs(60));
+            state.skip_to_break();
+            state.toggle_pause();
+            state.advance_by(std::time::Duration::from_secs(60));
+            state.skip_to_work();
+            state.toggle_pause();
+        }
+        // Tall enough to list all four segments
+        let text = screen(&state, 80, 40);
+        assert!(text.contains("#1") && text.contains("#2"), "{text}");
+        assert!(!text.contains("#3") && !text.contains("#4"), "{text}");
+    }
+
+    #[test]
+    fn empty_history_says_nothing_is_logged() {
+        let text = screen(&TimerState::new(Config::default(), None), 80, 24);
+        assert!(text.contains("Nothing logged yet"), "{text}");
     }
 
     #[test]

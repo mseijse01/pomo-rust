@@ -98,7 +98,9 @@ pub struct TimerState {
     notice: Option<(String, Instant)>,
     pub muted: bool,
     pub view_mode: ViewMode,
-    pub completed: Vec<Segment>,
+    /// Every segment that ran this run, oldest first: pomodoros however
+    /// they ended, and breaks
+    pub segments: Vec<Segment>,
 
     /// Wall-clock instant when the phase started (for history logging).
     pub phase_started_at: Option<chrono::DateTime<chrono::Local>>,
@@ -129,7 +131,7 @@ impl TimerState {
             config,
             muted: false,
             view_mode: ViewMode::Digits,
-            completed: Vec::new(),
+            segments: Vec::new(),
             phase_started_at: Some(chrono::Local::now()),
             last_tick: Instant::now(),
         }
@@ -272,7 +274,7 @@ impl TimerState {
             },
         };
         if segment.ran() {
-            self.completed.push(segment.clone());
+            self.segments.push(segment.clone());
         }
 
         let (next_phase, minutes) = if self.phase.is_break() {
@@ -422,7 +424,7 @@ mod tests {
         run_phase(&mut s);
         let seg = s.skip_to_work().unwrap();
         assert!(seg.elapsed.is_zero());
-        assert_eq!(s.completed.len(), 1);
+        assert_eq!(s.segments.len(), 1);
         assert_eq!(s.phase, Phase::Work);
     }
 
