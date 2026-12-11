@@ -440,9 +440,9 @@ fn render(
         }
     }
 
-    // ── Recent sessions ──
+    // ── Recent entries ──
     writeln!(out)?;
-    writeln!(out, "{}", heading("Recent Sessions"))?;
+    writeln!(out, "{}", heading("Recent Entries"))?;
     writeln!(
         out,
         "{:<12} {:<6} {:<6} {:>7} {:>7}  Task",
@@ -684,6 +684,6 @@ mod tests {
         let text = render(&s, Some(counts), &[], None, false).unwrap();
         assert!(text.contains("(1 pomodoro)"), "{text}");
         assert!(text.contains("Tasks done: 1 today | 2 last 7d | 3 all-time"));
-        assert!(!text.contains("session"), "{text}");
+        assert!(!text.to_lowercase().contains("session"), "{text}");
     }
 }
