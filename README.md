@@ -30,49 +30,59 @@ Prebuilt binaries are also on the [releases page](https://github.com/mseijse01/p
 
 ## Usage
 
+New to pomo? `pomo guide` prints a short walkthrough, and the first run shows a welcome.
+
+A **pomodoro** is 25 minutes of focus on one task, followed by a 5-minute break. Every 4th pomodoro is followed by a 15-minute long break.
+
 ```sh
-pomo                          # 25 min work, 5 min short break, 15 min long break every 4th
-pomo -w 50 -s 10 -l 20 -e 3   # custom work / short break / long break / interval
-pomo -t "Write docs"          # link sessions to a task
-pomo -n desktop               # notifications: both (default), sound, desktop, none
+pomo add "Answer emails" -e 1   # add a task, estimated at 1 pomodoro (optional)
+pomo                            # pick one of your open tasks, then the timer starts
+pomo emails                     # start straight on a task, by name or part of it
+pomo 3                          # ... or by its number
+pomo -w 50 -s 10 -l 20 -e 3     # custom work / short break / long break / interval
+pomo -n desktop                 # notifications: both (default), sound, desktop, none
 ```
 
-Breaks and the next work session wait for you to press space.
+Breaks and the next pomodoro wait for you to press space. If you start pomo again within 30 minutes, it continues your set (e.g. at pomodoro 3/4).
 
 ### Keys
 
 | Key | Action |
 | --- | --- |
-| `space` / `p` / `enter` | Pause, resume, or start the queued phase |
+| `space` / `p` / `enter` | Pause, resume, or start the queued break or pomodoro |
+| `d` | Task done: mark it done and start the break now |
+| `t` | Pick the task for the next pomodoro |
 | `1` / `5` / `0` | Add 1 / 5 / 10 minutes |
-| `b` / `w` | Skip to break / skip to work |
+| `b` / `w` | Skip to the break / back to work |
 | `r` | Restart the current timer |
 | `v` | Toggle big digits / progress bar |
 | `m` | Mute sounds |
 | `q` / `esc` / `ctrl+c` | Quit |
 
-Skipping or quitting mid-session logs only the time you actually spent, and doesn't count toward the long break or the task.
+**One task per pomodoro.** The task can change between pomodoros (during a break or before work starts), or be set on a pomodoro that has none yet.
+
+**Finishing early is a win.** `d` past the halfway mark counts as a full pomodoro, for the task and toward the long break. Skipping (`b`/`w`) or quitting logs the time you spent but doesn't count as a pomodoro.
 
 ### Tasks
 
 ```sh
-pomo task add "Write docs" -e 4   # with an estimate of 4 pomodoros
-pomo task list                    # actual vs estimated pomodoros
-pomo task done 1
-pomo task remove 1
+pomo add "Write docs" -e 4   # with an estimate of 4 pomodoros
+pomo tasks                   # your list: number, status, pomodoros done / estimated
+pomo done 1
+pomo remove 1
 ```
 
-`-t` matches an open task by its full name or by any part of it that fits only one task, ignoring case. Sessions are logged under the task's full name, and each completed work session adds one to its count. If several tasks match, pomo lists them and doesn't start. A name that matches no task still works as a free-form label, without task credit.
+Tasks are matched by their full name or any part of it that fits only one open task, ignoring case. If several match, pomo lists them and doesn't start. A name that matches no task still works as a free-form label, without task credit. The older `pomo task add/list/done/remove` forms still work.
 
 ### Stats and history
 
 ```sh
-pomo stats                  # today, last 7 days, all time, streaks, records, time of day
-pomo stats -t docs          # one task, matched the same way as the timer's -t
-pomo history                # last 20 sessions
+pomo stats            # today, last 7 days, all time, streaks, tasks done, records
+pomo stats -t docs    # one task, matched the same way as above
+pomo history          # last 20 entries
 ```
 
-Unreadable rows in `history.csv` are skipped with a warning. Colours are off when output isn't a terminal or `NO_COLOR` is set.
+Both print where the history file lives. Unreadable rows in `history.csv` are skipped with a warning, and a file with unknown columns (e.g. from another tool) is reported and left untouched. Colours are off when output isn't a terminal or `NO_COLOR` is set.
 
 ### Taskbar progress
 

@@ -3,11 +3,12 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Row, Table},
+    widgets::{Block, Borders, Clear, Paragraph, Row, Table},
 };
 
+use crate::picker::Picker;
 use crate::theme;
-use crate::timer::{Phase, TimerState, TimerStatus, ViewMode};
+use crate::timer::{Outcome, Phase, TimerState, TimerStatus, ViewMode};
 
 // ── Big digits ──────────────────────────────────────────────────────────────
 // One 3x5 pixel font ('#' = lit), drawn two ways:
@@ -109,6 +110,37 @@ fn faint() -> Style {
     Style::default().fg(theme::FAINT.color())
 }
 
+/// The task line: the current task while working, the next one otherwise.
+fn task_line(state: &TimerState) -> Line<'static> {
+    let working = state.phase == Phase::Work && state.status != TimerStatus::WaitingToStart;
+    match &state.task {
+        Some(task) if working => Line::styled(
+            format!("Task: {task}"),
+            Style::default().fg(theme::TASK.color()),
+        ),
+        Some(task) => Line::styled(
+            format!("Next: {task}"),
+            Style::default().fg(theme::TASK.color()),
+        ),
+        None => Line::styled("No task, press t to pick one", faint()),
+    }
+}
+
+/// The status line: a recent notice if there is one, else the timer state.
+fn status_line(state: &TimerState, color: Color) -> Line<'static> {
+    let mut spans = match state.notice() {
+        Some(notice) => vec![Span::styled(
+            notice.to_string(),
+            Style::default().fg(theme::TASK.color()),
+        )],
+        None => vec![Span::styled(status_text(state), Style::default().fg(color))],
+    };
+    if state.muted {
+        spans.push(Span::styled("  [muted]", faint()));
+    }
+    Line::from(spans)
+}
+
 fn status_text(state: &TimerState) -> &'static str {
     match state.status {
         TimerStatus::Paused => "PAUSED, press space to resume",
@@ -119,10 +151,13 @@ fn status_text(state: &TimerState) -> &'static str {
 
 // ── Main draw ───────────────────────────────────────────────────────────────
 
-pub fn draw(frame: &mut Frame, state: &TimerState) {
+pub fn draw(frame: &mut Frame, state: &TimerState, picker: Option<&Picker>) {
     match state.view_mode {
         ViewMode::Digits => draw_digits(frame, state),
         ViewMode::ProgressBar => draw_progress_bar(frame, state),
+    }
+    if let Some(picker) = picker {
+        draw_picker(frame, picker);
     }
 }
 
@@ -159,16 +194,10 @@ fn draw_digits(frame: &mut Frame, state: &TimerState) {
         .alignment(Alignment::Center),
         title_area,
     );
-    if let Some(ref task) = state.config.task {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                format!("Task: {task}"),
-                Style::default().fg(theme::TASK.color()),
-            ))
-            .alignment(Alignment::Center),
-            task_area,
-        );
-    }
+    frame.render_widget(
+        Paragraph::new(task_line(state)).alignment(Alignment::Center),
+        task_area,
+    );
 
     let digit_lines: Vec<Line> = digits
         .into_iter()
@@ -179,12 +208,8 @@ fn draw_digits(frame: &mut Frame, state: &TimerState) {
         digits_area,
     );
 
-    let mut status = vec![Span::styled(status_text(state), Style::default().fg(color))];
-    if state.muted {
-        status.push(Span::styled("  [muted]", faint()));
-    }
     frame.render_widget(
-        Paragraph::new(Line::from(status)).alignment(Alignment::Center),
+        Paragraph::new(status_line(state, color)).alignment(Alignment::Center),
         status_area,
     );
 
@@ -201,11 +226,11 @@ fn draw_digits(frame: &mut Frame, state: &TimerState) {
     let mute_label = if state.muted { "m unmute" } else { "m mute" };
     let help = Paragraph::new(vec![
         Line::styled(
-            "space pause    1/5/0 +1/5/10m    r restart    v bar",
+            "space pause    d task done    t pick task    v bar",
             faint(),
         ),
         Line::styled(
-            format!("b break    w work    {mute_label}    q quit"),
+            format!("1/5/0 +1/5/10m    b break    w work    r restart    {mute_label}    q quit"),
             faint(),
         ),
     ])
@@ -263,17 +288,15 @@ fn draw_progress_bar(frame: &mut Frame, state: &TimerState) {
         label,
         Style::default().fg(color).add_modifier(Modifier::BOLD),
     )];
-    if let Some(ref task) = state.config.task {
-        lines.push(Line::styled(
-            task.as_str(),
-            Style::default().fg(theme::TASK.color()),
-        ));
-    }
-    let hint = match state.status {
-        TimerStatus::Running => "v digits    space pause    q quit",
-        _ => status_text(state),
-    };
-    lines.push(Line::styled(hint, faint()));
+    lines.push(task_line(state));
+    lines.push(match (state.notice(), state.status) {
+        (Some(_), _) | (None, TimerStatus::Paused | TimerStatus::WaitingToStart) => {
+            status_line(state, color)
+        }
+        (None, TimerStatus::Running) => {
+            Line::styled("v digits    space pause    d task done    q quit", faint())
+        }
+    });
     frame.render_widget(
         Paragraph::new(lines).alignment(Alignment::Center),
         label_area,
@@ -303,11 +326,11 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
         .rev()
         .take(area.height.saturating_sub(2) as usize)
         .map(|(i, seg)| {
-            // Skipped segments are dimmed so they don't read as full pomodoros
-            let color = if seg.completed {
-                phase_color(seg.phase)
-            } else {
-                theme::FAINT.color()
+            // Interrupted segments are dimmed so they don't read as pomodoros
+            let (label, color) = match seg.outcome {
+                Outcome::Completed => ("", phase_color(seg.phase)),
+                Outcome::FinishedEarly { .. } => ("done early", phase_color(seg.phase)),
+                Outcome::Interrupted => ("skipped", theme::FAINT.color()),
             };
             let mins = seg.elapsed.as_secs() / 60;
             let secs = seg.elapsed.as_secs() % 60;
@@ -315,7 +338,7 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
                 format!("#{}", i + 1),
                 format!("{:02}:{:02}", mins, secs),
                 seg.phase.label().to_string(),
-                if seg.completed { "" } else { "skipped" }.to_string(),
+                label.to_string(),
                 seg.task.clone().unwrap_or_default(),
             ])
             .style(Style::default().fg(color))
@@ -328,12 +351,70 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
             Constraint::Length(4),
             Constraint::Length(6),
             Constraint::Length(12),
-            Constraint::Length(8),
+            Constraint::Length(11),
             Constraint::Min(10),
         ],
     )
     .block(block);
     frame.render_widget(table, area);
+}
+
+// ── Task picker ─────────────────────────────────────────────────────────────
+
+fn draw_picker(frame: &mut Frame, picker: &Picker) {
+    let area = frame.area();
+    let widest = picker
+        .choices
+        .iter()
+        .map(|c| c.label.chars().count())
+        .max()
+        .unwrap_or(0) as u16;
+    let width = (widest + 10).max(38).min(area.width);
+    // Borders, a blank line and the hint take 4 rows
+    let visible = (picker.choices.len() as u16)
+        .min(area.height.saturating_sub(4))
+        .max(1) as usize;
+    let height = (visible as u16 + 4).min(area.height);
+    let rect = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+
+    // Scroll so the selected entry stays visible
+    let first = picker.selected.saturating_sub(visible - 1);
+    let mut lines: Vec<Line> = picker
+        .choices
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(visible)
+        .map(|(i, choice)| {
+            let selected = i == picker.selected;
+            let marker = if selected { ">" } else { " " };
+            let style = if selected {
+                Style::default()
+                    .fg(theme::WORK.color())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::MUTED.color())
+            };
+            Line::styled(format!("{marker} {}. {}", i + 1, choice.label), style)
+        })
+        .collect();
+    lines.push(Line::default());
+    lines.push(Line::styled(
+        "enter choose    1-9 jump    esc close",
+        faint(),
+    ));
+
+    let block = Block::default()
+        .title(" Pick a task ")
+        .borders(Borders::ALL)
+        .border_style(faint());
+    frame.render_widget(Clear, rect);
+    frame.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -359,7 +440,7 @@ mod tests {
     /// Draw `state` on a `width` x `height` screen and return its text rows.
     fn render(state: &TimerState, width: u16, height: u16) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|f| draw(f, state)).unwrap();
+        terminal.draw(|f| draw(f, state, None)).unwrap();
         let buffer = terminal.backend().buffer();
         (0..height)
             .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
@@ -461,7 +542,7 @@ mod tests {
 
     #[test]
     fn screens_have_no_emoji() {
-        let allowed = "█▀▄░▏▎▍▌▋▊▉─";
+        let allowed = "█▀▄░▏▎▍▌▋▊▉─│┌┐└┘";
         let mut state = TimerState::new(Config::default());
         state.toggle_pause();
         for _ in 0..2 {
@@ -474,5 +555,80 @@ mod tests {
             assert!(odd.is_empty(), "unexpected symbols: {odd}");
             state.toggle_view();
         }
+    }
+
+    fn render_with_picker(state: &TimerState, picker: &Picker, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| draw(f, state, Some(picker))).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn tasks(names: &[&str]) -> Vec<crate::tasks::Task> {
+        let mut store = crate::tasks::TaskStore::default();
+        for name in names {
+            store.add(name, None, "2026-12-11");
+        }
+        store.tasks
+    }
+
+    #[test]
+    fn picker_lists_tasks_and_marks_the_selection() {
+        let state = TimerState::new(Config::default());
+        let mut picker = Picker::new(&tasks(&["Answer emails", "Write docs"]), None, true);
+        picker.selected = 1;
+        let text = render_with_picker(&state, &picker, 80, 24);
+        assert!(text.contains("Pick a task"), "{text}");
+        assert!(text.contains("  1. Answer emails"));
+        assert!(text.contains("> 2. Write docs"));
+        assert!(text.contains("  3. No task"));
+    }
+
+    #[test]
+    fn long_picker_lists_scroll_to_the_selection() {
+        let names: Vec<String> = (1..=30).map(|i| format!("Task {i}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut picker = Picker::new(&tasks(&refs), None, false);
+        picker.selected = 29;
+        let state = TimerState::new(Config::default());
+        let text = render_with_picker(&state, &picker, 60, 12);
+        assert!(text.contains("> 30. Task 30"), "{text}");
+        // Tiny screens must not panic
+        render_with_picker(&state, &picker, 3, 2);
+        render_with_picker(&state, &picker, 1, 1);
+    }
+
+    #[test]
+    fn breaks_show_the_next_task_or_how_to_pick_one() {
+        let mut state = TimerState::new(Config {
+            task: Some("Email".into()),
+            ..Config::default()
+        });
+        state.advance_by(std::time::Duration::from_secs(25 * 60));
+        state.complete();
+        assert!(screen(&state, 80, 24).contains("Next: Email"));
+        state.task = None;
+        assert!(screen(&state, 80, 24).contains("No task, press t to pick one"));
+    }
+
+    #[test]
+    fn early_finishes_and_notices_are_shown() {
+        let mut state = TimerState::new(Config {
+            task: Some("Email".into()),
+            ..Config::default()
+        });
+        state.advance_by(std::time::Duration::from_secs(15 * 60));
+        state.finish_early();
+        state.show_notice("Done: Email");
+        let text = screen(&state, 80, 24);
+        assert!(text.contains("done early"), "{text}");
+        assert!(text.contains("Done: Email"));
     }
 }

@@ -30,25 +30,66 @@ pub enum TimerStatus {
     WaitingToStart, // break is queued, waiting for user to press space
 }
 
-/// A finished stretch of a phase, either run to zero or skipped.
+/// How a phase ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The timer ran out.
+    Completed,
+    /// Work ended early with `d` because the task was done. `counted` if at
+    /// least half the planned time had passed, making it a full pomodoro.
+    FinishedEarly { counted: bool },
+    /// Skipped or quit: the time is logged, nothing is credited.
+    Interrupted,
+}
+
+impl Outcome {
+    /// Whether a work phase ending this way counts as a pomodoro: task
+    /// credit and a step in the long-break cycle.
+    pub fn counts(self) -> bool {
+        matches!(
+            self,
+            Outcome::Completed | Outcome::FinishedEarly { counted: true }
+        )
+    }
+}
+
+/// A finished stretch of a phase.
 #[derive(Debug, Clone)]
 pub struct Segment {
     pub phase: Phase,
     /// Time actually spent running (pauses excluded).
     pub elapsed: Duration,
     pub started_at: Option<chrono::DateTime<chrono::Local>>,
-    /// True if the timer reached zero, false if it was skipped.
-    pub completed: bool,
+    pub outcome: Outcome,
+    /// For a break, the task of the pomodoro before it.
     pub task: Option<String>,
 }
+
+impl Segment {
+    /// A pomodoro that earns task credit and advances the long-break cycle.
+    pub fn counts_as_pomodoro(&self) -> bool {
+        self.phase == Phase::Work && self.outcome.counts()
+    }
+}
+
+/// How long a notice stays in the status line.
+const NOTICE_FOR: Duration = Duration::from_secs(4);
 
 pub struct TimerState {
     pub phase: Phase,
     pub status: TimerStatus,
     pub remaining: Duration,
     pub total: Duration,
-    pub session_count: u32, // completed work sessions
+    /// Pomodoros that counted, possibly carried over from a previous run
+    pub session_count: u32,
     pub config: Config,
+    /// Task of the current pomodoro, or of the next one during a break.
+    /// One task per pomodoro: see `can_change_task`.
+    pub task: Option<String>,
+    /// Task of the last work phase, used to label the break after it
+    last_work_task: Option<String>,
+    /// Short message for the status line, with when it was set
+    notice: Option<(String, Instant)>,
     pub muted: bool,
     pub view_mode: ViewMode,
     pub completed: Vec<Segment>,
@@ -75,6 +116,9 @@ impl TimerState {
             remaining: work_dur,
             total: work_dur,
             session_count: 0,
+            task: config.task.clone(),
+            last_work_task: None,
+            notice: None,
             config,
             muted: false,
             view_mode: ViewMode::Digits,
@@ -126,6 +170,13 @@ impl TimerState {
         format!("{:02}:{:02}", secs / 60, secs % 60)
     }
 
+    /// Hold the current phase at the ready screen, e.g. while a task is
+    /// being picked at launch.
+    pub fn wait_to_start(&mut self) {
+        self.status = TimerStatus::WaitingToStart;
+        self.phase_started_at = None;
+    }
+
     pub fn toggle_pause(&mut self) {
         match self.status {
             TimerStatus::Running => {
@@ -146,18 +197,66 @@ impl TimerState {
 
     /// Call when `tick` returns true.
     pub fn complete(&mut self) -> Segment {
-        self.finish(true)
+        self.finish(Outcome::Completed)
     }
 
-    /// Record the current segment and queue the next phase. Only completed
-    /// work counts toward the long break.
-    fn finish(&mut self, completed: bool) -> Segment {
+    /// `d` during a pomodoro: the task is done, so end it now and start the
+    /// break straight away. It counts as a full pomodoro if at least half the
+    /// planned time has passed. The next pomodoro starts without a task.
+    /// None unless a work phase is under way.
+    pub fn finish_early(&mut self) -> Option<Segment> {
+        if self.phase != Phase::Work || self.status == TimerStatus::WaitingToStart {
+            return None;
+        }
+        self.tick();
+        let elapsed = self.total.saturating_sub(self.remaining);
+        let counted = elapsed * 2 >= self.total;
+        let segment = self.finish(Outcome::FinishedEarly { counted });
+        self.task = None;
+        self.toggle_pause(); // queued break -> running
+        Some(segment)
+    }
+
+    /// One task per pomodoro: the task can change between pomodoros (during
+    /// a break or before work starts), or be set on a pomodoro without one.
+    pub fn can_change_task(&self) -> bool {
+        self.phase.is_break() || self.status == TimerStatus::WaitingToStart || self.task.is_none()
+    }
+
+    /// Set the task if `can_change_task` allows it. Returns whether it did.
+    pub fn set_task(&mut self, task: Option<String>) -> bool {
+        let allowed = self.can_change_task();
+        if allowed {
+            self.task = task;
+        }
+        allowed
+    }
+
+    pub fn show_notice(&mut self, text: impl Into<String>) {
+        self.notice = Some((text.into(), Instant::now()));
+    }
+
+    /// The current notice, if it hasn't expired.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < NOTICE_FOR)
+            .map(|(text, _)| text.as_str())
+    }
+
+    /// Record the current segment and queue the next phase. Only work that
+    /// counts advances the long-break cycle.
+    fn finish(&mut self, outcome: Outcome) -> Segment {
         let segment = Segment {
             phase: self.phase,
             elapsed: self.total.saturating_sub(self.remaining),
             started_at: self.phase_started_at,
-            completed,
-            task: self.config.task.clone(),
+            outcome,
+            task: if self.phase == Phase::Work {
+                self.task.clone()
+            } else {
+                self.last_work_task.clone()
+            },
         };
         if !segment.elapsed.is_zero() {
             self.completed.push(segment.clone());
@@ -166,10 +265,12 @@ impl TimerState {
         let (next_phase, minutes) = if self.phase.is_break() {
             (Phase::Work, self.config.work_minutes)
         } else {
-            if completed {
+            self.last_work_task = self.task.clone();
+            let counts = outcome.counts();
+            if counts {
                 self.session_count += 1;
             }
-            if completed
+            if counts
                 && self
                     .session_count
                     .is_multiple_of(self.config.long_break_every)
@@ -207,17 +308,19 @@ impl TimerState {
     pub fn stop(&mut self) -> Segment {
         // Count the time since the last tick so nothing is lost on quit
         self.tick();
-        self.finish(false)
+        self.finish(Outcome::Interrupted)
     }
 
     /// End the current work phase early. None if not in a work phase.
     pub fn skip_to_break(&mut self) -> Option<Segment> {
-        (self.phase == Phase::Work).then(|| self.finish(false))
+        (self.phase == Phase::Work).then(|| self.finish(Outcome::Interrupted))
     }
 
     /// End the current break early. None if not on a break.
     pub fn skip_to_work(&mut self) -> Option<Segment> {
-        self.phase.is_break().then(|| self.finish(false))
+        self.phase
+            .is_break()
+            .then(|| self.finish(Outcome::Interrupted))
     }
 
     pub fn toggle_view(&mut self) {
@@ -257,7 +360,7 @@ mod tests {
         let mut s = state();
         s.advance_by(mins(3));
         let seg = s.skip_to_break().unwrap();
-        assert!(!seg.completed);
+        assert_eq!(seg.outcome, Outcome::Interrupted);
         assert_eq!(seg.elapsed, mins(3));
         assert_eq!(s.session_count, 0);
         assert_eq!(s.phase, Phase::ShortBreak);
@@ -268,7 +371,7 @@ mod tests {
         let mut s = state();
         s.advance_by(mins(3));
         let seg = s.stop();
-        assert!(!seg.completed);
+        assert_eq!(seg.outcome, Outcome::Interrupted);
         // stop() also counts the real time since the last tick: a few microseconds here
         assert!(seg.elapsed >= mins(3) && seg.elapsed < mins(3) + Duration::from_secs(1));
         assert_eq!(s.session_count, 0);
@@ -332,5 +435,102 @@ mod tests {
             assert_eq!(s.cycle_position(), (n - 1) % 4 + 1);
             run_phase(&mut s);
         }
+    }
+
+    fn with_task(task: &str) -> TimerState {
+        TimerState::new(Config {
+            task: Some(task.to_string()),
+            ..Config::default()
+        })
+    }
+
+    #[test]
+    fn finishing_early_after_half_counts_as_a_pomodoro() {
+        let mut s = with_task("Email");
+        s.advance_by(Duration::from_secs(750)); // exactly half of 25 min
+        let seg = s.finish_early().unwrap();
+        assert_eq!(seg.outcome, Outcome::FinishedEarly { counted: true });
+        assert!(seg.counts_as_pomodoro());
+        assert_eq!(seg.task.as_deref(), Some("Email"));
+        assert_eq!(s.session_count, 1);
+        assert_eq!(s.phase, Phase::ShortBreak);
+        assert_eq!(
+            s.status,
+            TimerStatus::Running,
+            "the break starts right away"
+        );
+        assert_eq!(s.task, None, "the next pomodoro needs a new task");
+    }
+
+    #[test]
+    fn finishing_early_before_half_is_not_a_pomodoro() {
+        let mut s = with_task("Email");
+        s.advance_by(mins(5));
+        let seg = s.finish_early().unwrap();
+        assert_eq!(seg.outcome, Outcome::FinishedEarly { counted: false });
+        assert!(!seg.counts_as_pomodoro());
+        assert_eq!(s.session_count, 0);
+        assert_eq!(s.phase, Phase::ShortBreak);
+    }
+
+    #[test]
+    fn early_finishes_that_count_lead_to_the_long_break() {
+        let mut s = state();
+        for _ in 0..4 {
+            if s.status == TimerStatus::WaitingToStart {
+                s.toggle_pause();
+            }
+            s.advance_by(mins(20));
+            s.finish_early().unwrap();
+            if s.phase == Phase::LongBreak {
+                break;
+            }
+            s.skip_to_work();
+        }
+        assert_eq!((s.phase, s.session_count), (Phase::LongBreak, 4));
+    }
+
+    #[test]
+    fn finish_early_needs_a_started_work_phase() {
+        let mut s = state();
+        run_phase(&mut s);
+        assert!(s.finish_early().is_none(), "on a break");
+        s.skip_to_work();
+        assert!(s.finish_early().is_none(), "work not started yet");
+    }
+
+    #[test]
+    fn one_task_per_pomodoro() {
+        let mut s = with_task("Email");
+        assert!(!s.set_task(Some("Docs".into())), "locked while working");
+        assert_eq!(s.task.as_deref(), Some("Email"));
+
+        run_phase(&mut s);
+        assert!(s.set_task(Some("Docs".into())), "free during the break");
+        let brk = run_phase(&mut s);
+        assert_eq!(brk.task.as_deref(), Some("Email"), "break belongs to Email");
+        assert!(s.set_task(Some("Review".into())), "free before work starts");
+        s.toggle_pause();
+        assert_eq!(run_phase(&mut s).task.as_deref(), Some("Review"));
+    }
+
+    #[test]
+    fn a_pomodoro_without_a_task_can_get_one() {
+        let mut s = state();
+        s.advance_by(mins(3));
+        assert!(s.set_task(Some("Email".into())));
+        assert!(!s.set_task(None), "and then it's locked");
+        assert_eq!(run_phase(&mut s).task.as_deref(), Some("Email"));
+    }
+
+    #[test]
+    fn notices_expire() {
+        let mut s = state();
+        assert_eq!(s.notice(), None);
+        s.show_notice("hello");
+        assert_eq!(s.notice(), Some("hello"));
+        let at = &mut s.notice.as_mut().unwrap().1;
+        *at = at.checked_sub(NOTICE_FOR).unwrap();
+        assert_eq!(s.notice(), None);
     }
 }
