@@ -5,6 +5,7 @@ use std::io::IsTerminal;
 
 use crate::history::{self, SessionRecord};
 use crate::names::{self, Match};
+use crate::tasks::{self, Task, TaskStore};
 use crate::theme;
 
 /// Focus and break minutes over a set of history rows.
@@ -12,8 +13,8 @@ use crate::theme;
 pub struct Totals {
     pub focus: f64,
     pub brk: f64,
-    /// Rows with any focus time (partial ones included)
-    pub focus_sessions: usize,
+    /// Work rows that count as pomodoros (see `SessionRecord::is_pomodoro`)
+    pub pomodoros: usize,
 }
 
 impl Totals {
@@ -22,8 +23,8 @@ impl Totals {
         rows.fold(Self::default(), |mut t, r| {
             t.focus += r.focus_min;
             t.brk += r.break_min;
-            if r.focus_min > 0.0 {
-                t.focus_sessions += 1;
+            if r.focus_min > 0.0 && r.is_pomodoro() {
+                t.pomodoros += 1;
             }
             t
         })
@@ -40,7 +41,8 @@ pub struct Day {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Records {
     pub avg_per_day: f64,
-    pub avg_per_session: f64,
+    /// Average focus of a pomodoro; None if no row counts as one
+    pub avg_per_pomodoro: Option<f64>,
     pub best_day: NaiveDate,
     pub best_day_focus: f64,
     pub longest: f64,
@@ -143,7 +145,13 @@ fn records(rows: &[&SessionRecord], active: &BTreeSet<NaiveDate>, all: Totals) -
 
     Some(Records {
         avg_per_day: all.focus / active.len() as f64,
-        avg_per_session: all.focus / focus_rows.len() as f64,
+        avg_per_pomodoro: {
+            let (sum, count) = focus_rows
+                .iter()
+                .filter(|r| r.is_pomodoro())
+                .fold((0.0, 0), |(sum, n), r| (sum + r.focus_min, n + 1));
+            (count > 0).then(|| sum / count as f64)
+        },
         best_day,
         best_day_focus,
         longest: focus_rows.iter().map(|r| r.focus_min).fold(0.0, f64::max),
@@ -168,6 +176,30 @@ fn part_of_day(hour: u32) -> usize {
         17..=21 => 2,
         _ => 3,
     }
+}
+
+/// Tasks marked done: today, in the last 7 days, and ever. Tasks finished
+/// before completion dates were recorded only count in `all`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TaskTotals {
+    pub today: usize,
+    pub week: usize,
+    pub all: usize,
+}
+
+pub fn task_totals(tasks: &[Task], today: NaiveDate) -> TaskTotals {
+    let week_start = today - Days::new(6);
+    tasks
+        .iter()
+        .filter(|t| t.done)
+        .fold(TaskTotals::default(), |mut t, task| {
+            t.all += 1;
+            if let Some(day) = task.completed_on {
+                t.today += usize::from(day == today);
+                t.week += usize::from(day >= week_start && day <= today);
+            }
+            t
+        })
 }
 
 /// Rows for `stats --task`, matched against task names in history with the
@@ -200,7 +232,7 @@ pub fn print_stats(task_filter: Option<&str>) -> anyhow::Result<()> {
         eprintln!("{warning}");
     }
     if history.records.is_empty() {
-        println!("No sessions logged yet. Run 'pomo' for at least 1 minute first.");
+        println!("No pomodoros logged yet. Start one with: pomo   (new here? try: pomo guide)");
         return Ok(());
     }
 
@@ -209,17 +241,46 @@ pub fn print_stats(task_filter: Option<&str>) -> anyhow::Result<()> {
         Some(query) => match filter_by_task(&history.records, query)? {
             Some((name, rows)) => (Some(name), rows),
             None => {
-                println!("No sessions found for task \"{query}\".");
+                println!("No pomodoros found for task \"{query}\".");
                 return Ok(());
             }
         },
     };
 
-    let summary = summarize(&rows, Local::now().date_naive());
+    let today = Local::now().date_naive();
+    let summary = summarize(&rows, today);
+    // Task counts only make sense for the whole history, not one task
+    let task_counts = match label {
+        Some(_) => None,
+        None => match TaskStore::load(&tasks::tasks_path()) {
+            Ok(store) if !store.tasks.is_empty() => Some(task_totals(&store.tasks, today)),
+            Ok(_) => None,
+            Err(e) => {
+                eprintln!("warning: task counts left out: {e:#}");
+                None
+            }
+        },
+    };
     let recent: Vec<&SessionRecord> = rows.iter().rev().take(5).copied().collect();
     let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    print!("{}", render(&summary, &recent, label, color)?);
+    print!("{}", render(&summary, task_counts, &recent, label, color)?);
+    println!(
+        "{}\n",
+        Paint(color).wrap(
+            &theme::FAINT.ansi(),
+            &format!("History file: {}", history::history_path().display())
+        )
+    );
     Ok(())
+}
+
+/// "1 pomodoro", "3 pomodoros"
+fn plural(n: usize, word: &str) -> String {
+    if n == 1 {
+        format!("1 {word}")
+    } else {
+        format!("{n} {word}s")
+    }
 }
 
 /// ANSI colouring that can be switched off (pipes, NO_COLOR).
@@ -237,6 +298,7 @@ impl Paint {
 
 fn render(
     s: &Summary,
+    task_counts: Option<TaskTotals>,
     recent: &[&SessionRecord],
     task: Option<&str>,
     color: bool,
@@ -252,16 +314,19 @@ fn render(
     }
     writeln!(
         out,
-        "Today:      {:>5.1}m focus | {:>4.1}m break ({} focus sessions)",
-        s.today.focus, s.today.brk, s.today.focus_sessions
+        "Today:      {:>5.1}m focus | {:>4.1}m break ({})",
+        s.today.focus,
+        s.today.brk,
+        plural(s.today.pomodoros, "pomodoro")
     )?;
     for (label, t) in [("Last 7d:", s.week), ("All-Time:", s.all)] {
         writeln!(
             out,
-            "{label:<11} {:>5.1}m focus | {:>4.1}m break ({:.1} hrs focus)",
+            "{label:<11} {:>5.1}m focus | {:>4.1}m break ({:.1} hrs, {})",
             t.focus,
             t.brk,
-            t.focus / 60.0
+            t.focus / 60.0,
+            plural(t.pomodoros, "pomodoro")
         )?;
     }
     writeln!(
@@ -275,6 +340,19 @@ fn render(
             )
         )
     )?;
+    if let Some(t) = task_counts {
+        writeln!(
+            out,
+            "{}",
+            p.wrap(
+                &theme::TASK.ansi(),
+                &format!(
+                    "Tasks done: {} today | {} last 7d | {} all-time",
+                    t.today, t.week, t.all
+                )
+            )
+        )?;
+    }
 
     // ── Focus vs break balance ──
     let total = s.all.focus + s.all.brk;
@@ -336,12 +414,16 @@ fn render(
         writeln!(out, "{}", heading("Deep Stats & Records"))?;
         writeln!(
             out,
-            "Averages:   {:.1}m / active day | {:.1}m / session",
-            r.avg_per_day, r.avg_per_session
+            "Averages:   {:.1}m / active day | {}",
+            r.avg_per_day,
+            match r.avg_per_pomodoro {
+                Some(avg) => format!("{avg:.1}m / pomodoro"),
+                None => "no full pomodoros yet".to_string(),
+            }
         )?;
         writeln!(
             out,
-            "Records:    Best day {} ({:.0}m) | Longest session {:.0}m",
+            "Records:    Best day {} ({:.0}m) | Longest focus {:.0}m",
             r.best_day, r.best_day_focus, r.longest
         )?;
         if let Some((hour, minutes)) = r.peak_hour {
@@ -402,6 +484,7 @@ mod tests {
             break_min: 0.0,
             task: task.to_string(),
             args: String::new(),
+            pomodoro: Some(minutes >= 25.0),
         }
     }
 
@@ -431,7 +514,7 @@ mod tests {
             Totals {
                 focus: 25.0,
                 brk: 5.0,
-                focus_sessions: 1
+                pomodoros: 1
             }
         );
         assert_eq!(s.week.focus, 75.0);
@@ -487,7 +570,7 @@ mod tests {
         assert_eq!(r.longest, 50.0);
         assert_eq!(r.peak_hour, Some((14, 75.0)));
         assert_eq!(r.avg_per_day, 62.5);
-        assert_eq!(r.avg_per_session, 31.25);
+        assert_eq!(r.avg_per_pomodoro, Some(31.25));
         assert_eq!(r.time_split, Some([20.0, 60.0, 0.0, 20.0]));
     }
 
@@ -531,7 +614,7 @@ mod tests {
     fn plain_render_has_no_colour_codes_or_negative_zeros() {
         let rows = [work(3, "09:00", 25.0, "Email")];
         let s = summary(&rows);
-        let text = render(&s, &[&rows[0]], Some("Email"), false).unwrap();
+        let text = render(&s, None, &[&rows[0]], Some("Email"), false).unwrap();
         assert!(!text.contains('\x1b'));
         // Dates contain "-0", so look for the minute values specifically
         assert!(!text.contains(" -0m") && !text.contains("+-0m"), "{text}");
@@ -543,7 +626,64 @@ mod tests {
     #[test]
     fn coloured_render_wraps_headings() {
         let s = summary(&[work(0, "09:00", 25.0, "")]);
-        let text = render(&s, &[], None, true).unwrap();
+        let text = render(&s, None, &[], None, true).unwrap();
         assert!(text.contains("\x1b[38;5;153m--- Last 7 Days (Focus) ---\x1b[0m"));
+    }
+
+    #[test]
+    fn task_totals_use_completion_dates() {
+        let task = |done: bool, completed_on: Option<NaiveDate>| Task {
+            id: 1,
+            description: "t".into(),
+            estimate: None,
+            actual: 0,
+            done,
+            created: String::new(),
+            completed_on,
+        };
+        let tasks = [
+            task(true, Some(day(0))),
+            task(true, Some(day(6))),
+            task(true, Some(day(7))),
+            task(true, None),
+            task(false, None),
+        ];
+        assert_eq!(
+            task_totals(&tasks, day(0)),
+            TaskTotals {
+                today: 1,
+                week: 2,
+                all: 4
+            }
+        );
+    }
+
+    #[test]
+    fn only_rows_that_count_are_pomodoros() {
+        let mut interrupted = work(0, "09:00", 30.0, "");
+        interrupted.pomodoro = Some(false);
+        let mut old_short = work(0, "10:00", 10.0, "");
+        old_short.pomodoro = None;
+        let mut old_full = work(0, "11:00", 25.0, "");
+        old_full.pomodoro = None;
+        let s = summary(&[interrupted, old_short, old_full, rest(0, 5.0)]);
+        assert_eq!(s.today.pomodoros, 1);
+        assert_eq!(s.today.focus, 65.0);
+        assert_eq!(s.records.unwrap().avg_per_pomodoro, Some(25.0));
+    }
+
+    #[test]
+    fn render_shows_task_counts_and_pomodoro_wording() {
+        let rows = [work(0, "09:00", 25.0, "Email")];
+        let s = summary(&rows);
+        let counts = TaskTotals {
+            today: 1,
+            week: 2,
+            all: 3,
+        };
+        let text = render(&s, Some(counts), &[], None, false).unwrap();
+        assert!(text.contains("(1 pomodoro)"), "{text}");
+        assert!(text.contains("Tasks done: 1 today | 2 last 7d | 3 all-time"));
+        assert!(!text.contains("session"), "{text}");
     }
 }

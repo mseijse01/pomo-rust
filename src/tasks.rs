@@ -1,4 +1,5 @@
 use anyhow::Context;
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,9 @@ pub struct Task {
     pub actual: u32,
     pub done: bool,
     pub created: String,
+    /// When it was marked done; tasks finished before this was recorded have none
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_on: Option<NaiveDate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -58,19 +62,72 @@ impl TaskStore {
             actual: 0,
             done: false,
             created: created.to_string(),
+            completed_on: None,
         };
         self.next_id += 1;
         self.tasks.push(task.clone());
         task
     }
 
-    pub fn mark_done(&mut self, id: u32) -> anyhow::Result<()> {
+    pub fn mark_done(&mut self, id: u32, today: NaiveDate) -> anyhow::Result<()> {
         match self.tasks.iter_mut().find(|t| t.id == id) {
             Some(task) => {
-                task.done = true;
+                if !task.done {
+                    task.done = true;
+                    task.completed_on = Some(today);
+                }
                 Ok(())
             }
             None => anyhow::bail!("Task #{id} not found"),
+        }
+    }
+
+    /// Mark the open task matching `name` done. Returns false if no single
+    /// open task matches.
+    pub fn complete_named(&mut self, name: &str, today: NaiveDate) -> bool {
+        match self.find_open(name) {
+            Match::Found(i) => {
+                self.tasks[i].done = true;
+                self.tasks[i].completed_on = Some(today);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn open(&self) -> impl Iterator<Item = &Task> {
+        self.tasks.iter().filter(|t| !t.done)
+    }
+
+    /// The open task the timer should use for `query`: a task number like
+    /// "3", or a name matched like everywhere else. Ok(None) if nothing
+    /// matches; an error for a finished task number or an ambiguous name.
+    pub fn find_for_timer(&self, query: &str) -> anyhow::Result<Option<usize>> {
+        if let Ok(id) = query.trim().trim_start_matches('#').parse::<u32>() {
+            return match self.tasks.iter().position(|t| t.id == id) {
+                Some(i) if self.tasks[i].done => {
+                    anyhow::bail!(
+                        "Task #{id} \"{}\" is already done",
+                        self.tasks[i].description
+                    )
+                }
+                Some(i) => Ok(Some(i)),
+                None => anyhow::bail!("There is no task #{id}. See them with: pomo tasks"),
+            };
+        }
+        match self.find_open(query) {
+            Match::Found(i) => Ok(Some(i)),
+            Match::None => Ok(None),
+            Match::Ambiguous(indexes) => {
+                let options: Vec<String> = indexes
+                    .iter()
+                    .map(|&i| format!("#{} {}", self.tasks[i].id, self.tasks[i].description))
+                    .collect();
+                anyhow::bail!(
+                    "\"{query}\" matches several open tasks: {}. Use more of the name, or the number.",
+                    options.join(", ")
+                )
+            }
         }
     }
 
@@ -120,11 +177,33 @@ pub fn add_task(description: &str, estimate: Option<u32>) -> anyhow::Result<Task
     Ok(task)
 }
 
-pub fn mark_done(id: u32) -> anyhow::Result<()> {
+fn today() -> NaiveDate {
+    chrono::Local::now().date_naive()
+}
+
+/// Mark task `id` done; returns its description.
+pub fn mark_done(id: u32) -> anyhow::Result<String> {
     let path = tasks_path();
     let mut store = TaskStore::load(&path)?;
-    store.mark_done(id)?;
-    store.save(&path)
+    store.mark_done(id, today())?;
+    store.save(&path)?;
+    let task = store.tasks.iter().find(|t| t.id == id);
+    Ok(task.map(|t| t.description.clone()).unwrap_or_default())
+}
+
+/// Mark the open task called `name` done (used by `d` in the timer).
+pub fn complete_task(name: &str) -> anyhow::Result<bool> {
+    let path = tasks_path();
+    let mut store = TaskStore::load(&path)?;
+    let done = store.complete_named(name, today());
+    if done {
+        store.save(&path)?;
+    }
+    Ok(done)
+}
+
+pub fn open_tasks() -> anyhow::Result<Vec<Task>> {
+    Ok(TaskStore::load(&tasks_path())?.open().cloned().collect())
 }
 
 pub fn remove_task(id: u32) -> anyhow::Result<()> {
@@ -148,32 +227,22 @@ pub fn increment_actual(task_name: &str) -> anyhow::Result<()> {
 /// matching no task is kept as a free-form label without task credit.
 pub fn resolve_timer_task(query: &str) -> anyhow::Result<(String, bool)> {
     let store = TaskStore::load(&tasks_path())?;
-    match store.find_open(query) {
-        Match::Found(i) => Ok((store.tasks[i].description.clone(), true)),
-        Match::None => Ok((query.trim().to_string(), false)),
-        Match::Ambiguous(indexes) => {
-            let options: Vec<String> = indexes
-                .iter()
-                .map(|&i| format!("#{} {}", store.tasks[i].id, store.tasks[i].description))
-                .collect();
-            anyhow::bail!(
-                "\"{query}\" matches several open tasks: {}. Use more of the name.",
-                options.join(", ")
-            )
-        }
-    }
+    Ok(match store.find_for_timer(query)? {
+        Some(i) => (store.tasks[i].description.clone(), true),
+        None => (query.trim().to_string(), false),
+    })
 }
 
 pub fn print_task_list() -> anyhow::Result<()> {
     let tasks = TaskStore::load(&tasks_path())?.tasks;
     if tasks.is_empty() {
-        println!("No tasks. Add one with: pomo task add \"description\"");
+        println!("No tasks. Add one with: pomo add \"description\"");
         return Ok(());
     }
 
     println!(
         "\n{:<4} {:<6} {:<40} {:>5} / {:<5}",
-        "ID", "Status", "Description", "Done", "Est"
+        "ID", "Status", "Description", "Pomos", "Est"
     );
     println!("{}", "-".repeat(70));
     for t in &tasks {
@@ -195,12 +264,16 @@ pub fn print_task_list() -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    fn day() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 11).unwrap()
+    }
+
     fn store(tasks: &[(&str, bool)]) -> TaskStore {
         let mut s = TaskStore::default();
         for (description, done) in tasks {
             let id = s.add(description, None, "2026-01-01").id;
             if *done {
-                s.mark_done(id).unwrap();
+                s.mark_done(id, day()).unwrap();
             }
         }
         s
@@ -229,7 +302,7 @@ mod tests {
         s.remove(2).unwrap();
         assert_eq!(s.add("c", None, "2026-01-01").id, 3);
         assert!(s.remove(2).is_err());
-        assert!(s.mark_done(9).is_err());
+        assert!(s.mark_done(9, day()).is_err());
     }
 
     #[test]
@@ -251,5 +324,48 @@ mod tests {
         std::fs::write(&path, "{ not json").unwrap();
         let err = TaskStore::load(&path).unwrap_err().to_string();
         assert!(err.contains("tasks.json"), "{err}");
+    }
+
+    #[test]
+    fn marking_done_records_the_date_once() {
+        let mut s = store(&[("Email", false)]);
+        s.mark_done(1, day()).unwrap();
+        s.mark_done(1, day().succ_opt().unwrap()).unwrap();
+        assert_eq!(s.tasks[0].completed_on, Some(day()));
+        assert!(!s.complete_named("Email", day()), "already done");
+    }
+
+    #[test]
+    fn timer_finds_tasks_by_number_or_name() {
+        let s = store(&[
+            ("Email", true),
+            ("Write docs", false),
+            ("Write tests", false),
+        ]);
+        assert_eq!(s.find_for_timer("2").unwrap(), Some(1));
+        assert_eq!(s.find_for_timer("#3").unwrap(), Some(2));
+        assert_eq!(s.find_for_timer("docs").unwrap(), Some(1));
+        assert_eq!(s.find_for_timer("lunch").unwrap(), None);
+        let done = s.find_for_timer("1").unwrap_err().to_string();
+        assert!(done.contains("already done"), "{done}");
+        assert!(
+            s.find_for_timer("9")
+                .unwrap_err()
+                .to_string()
+                .contains("no task #9")
+        );
+        let ambiguous = s.find_for_timer("write").unwrap_err().to_string();
+        assert!(
+            ambiguous.contains("#2 Write docs, #3 Write tests"),
+            "{ambiguous}"
+        );
+    }
+
+    #[test]
+    fn old_files_without_completion_dates_still_load() {
+        let json = r#"{"next_id":2,"tasks":[{"id":1,"description":"Email","estimate":null,"actual":1,"done":true,"created":"2026-12-01"}]}"#;
+        let s: TaskStore = serde_json::from_str(json).unwrap();
+        assert_eq!(s.tasks[0].completed_on, None);
+        assert!(!serde_json::to_string(&s).unwrap().contains("completed_on"));
     }
 }

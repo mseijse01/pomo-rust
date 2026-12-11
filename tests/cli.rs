@@ -72,7 +72,7 @@ fn task_lifecycle() {
         .args(["task", "add", "Email", "-e", "1"])
         .assert()
         .success()
-        .stdout(contains("Added task #1: \"Email\" (estimate: 1 pomodoros)"));
+        .stdout(contains("Added task #1: Email, estimate 1 pomodoro"));
     pomo(&dir)
         .args(["task", "add", "Write docs"])
         .assert()
@@ -130,12 +130,12 @@ fn empty_history_and_stats() {
         .arg("history")
         .assert()
         .success()
-        .stdout(contains("No sessions logged yet."));
+        .stdout(contains("No pomodoros logged yet."));
     pomo(&dir)
         .arg("stats")
         .assert()
         .success()
-        .stdout(contains("No sessions logged yet."));
+        .stdout(contains("No pomodoros logged yet."));
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn stats_show_totals_and_streaks() {
         ],
     );
     pomo(&dir).arg("stats").assert().success().stdout(
-        contains("Today:       25.0m focus |  5.0m break (1 focus sessions)")
+        contains("Today:       25.0m focus |  5.0m break (1 pomodoro)")
             .and(contains("All-Time:    75.0m focus"))
             .and(contains("Streaks:    2d current | 2d best record"))
             .and(contains("Peak Hour:  14:00 - 14:59"))
@@ -206,7 +206,7 @@ fn stats_task_filter_matches_like_the_timer() {
         .args(["stats", "-t", "nothing"])
         .assert()
         .success()
-        .stdout(contains("No sessions found for task \"nothing\"."));
+        .stdout(contains("No pomodoros found for task \"nothing\"."));
 }
 
 #[test]
@@ -234,4 +234,121 @@ fn stats_survive_damaged_history() {
         .assert()
         .success()
         .stderr(contains("skipped 3 unreadable rows"));
+}
+
+#[test]
+fn short_task_commands() {
+    let dir = TempDir::new().unwrap();
+    pomo(&dir)
+        .args(["add", "Answer emails", "-e", "2"])
+        .assert()
+        .success()
+        .stdout(contains(
+            "Added task #1: Answer emails, estimate 2 pomodoros",
+        ));
+    pomo(&dir).args(["add", "Write docs"]).assert().success();
+    pomo(&dir)
+        .arg("tasks")
+        .assert()
+        .success()
+        .stdout(contains("Answer emails").and(contains("Write docs")));
+    pomo(&dir)
+        .args(["done", "1"])
+        .assert()
+        .success()
+        .stdout(contains("Done: #1 Answer emails"));
+    pomo(&dir).args(["remove", "2"]).assert().success();
+    pomo(&dir)
+        .arg("tasks")
+        .assert()
+        .success()
+        .stdout(contains("done").and(contains("Write docs").not()));
+}
+
+#[test]
+fn guide_walks_through_the_flow() {
+    let dir = TempDir::new().unwrap();
+    pomo(&dir).arg("guide").assert().success().stdout(
+        contains("How pomo works")
+            .and(contains("pomo add"))
+            .and(contains("task done")),
+    );
+}
+
+#[test]
+fn help_explains_how_to_start() {
+    let dir = TempDir::new().unwrap();
+    pomo(&dir).arg("--help").assert().success().stdout(
+        contains("pomo [TASK] [OPTIONS]")
+            .and(contains("pomo guide"))
+            .and(contains("-w <MIN>"))
+            .and(contains("-w, --work").not()),
+    );
+}
+
+#[test]
+fn first_run_welcomes_and_waits_for_enter() {
+    let dir = TempDir::new().unwrap();
+    // No input: the welcome is shown and the timer doesn't start
+    pomo(&dir)
+        .write_stdin("")
+        .assert()
+        .success()
+        .stdout(contains("Welcome to pomo").and(contains("pomo guide")));
+}
+
+#[test]
+fn timer_task_by_number_or_name_is_checked_up_front() {
+    let dir = TempDir::new().unwrap();
+    pomo(&dir).args(["add", "Email"]).assert().success();
+    pomo(&dir).args(["done", "1"]).assert().success();
+    pomo(&dir)
+        .arg("1")
+        .assert()
+        .failure()
+        .stderr(contains("Task #1 \"Email\" is already done"));
+    pomo(&dir)
+        .arg("7")
+        .assert()
+        .failure()
+        .stderr(contains("There is no task #7"));
+}
+
+#[test]
+fn foreign_history_files_are_refused_before_the_timer_starts() {
+    let dir = TempDir::new().unwrap();
+    let foreign = "Date,Minutes,Note\n12/01/2026,25,email\n";
+    std::fs::write(dir.path().join("history.csv"), foreign).unwrap();
+    pomo(&dir)
+        .assert()
+        .failure()
+        .stderr(contains("columns pomo doesn't recognise").and(contains("POMO_DATA_DIR")));
+    pomo(&dir)
+        .arg("stats")
+        .assert()
+        .success()
+        .stderr(contains("columns pomo doesn't recognise"));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("history.csv")).unwrap(),
+        foreign,
+        "left untouched"
+    );
+}
+
+#[test]
+fn stats_show_tasks_done_and_the_history_file() {
+    let dir = TempDir::new().unwrap();
+    write_history(&dir, &[(0, "09:00", 25.0, 0.0, "Email")]);
+    pomo(&dir).args(["add", "Email"]).assert().success();
+    pomo(&dir).args(["done", "1"]).assert().success();
+    pomo(&dir).arg("stats").assert().success().stdout(
+        contains("Tasks done: 1 today | 1 last 7d | 1 all-time")
+            .and(contains("History file:"))
+            .and(contains("history.csv")),
+    );
+    pomo(&dir)
+        .arg("history")
+        .assert()
+        .success()
+        .stdout(contains("History file:"));
 }
