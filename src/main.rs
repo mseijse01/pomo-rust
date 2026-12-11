@@ -139,8 +139,8 @@ fn run_timer_loop(
             match step {
                 Step::Continue => {}
                 Step::Alert(event) => notification::notify(
-                    &session.state.config.notify_mode,
-                    session.state.muted,
+                    &session.state.config().notify_mode,
+                    session.state.muted(),
                     event,
                 ),
                 Step::Quit => return Ok(()),
