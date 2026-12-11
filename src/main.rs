@@ -234,22 +234,8 @@ fn print_history() -> anyhow::Result<()> {
     if history.records.is_empty() {
         println!("No pomodoros logged yet. Start one with: pomo");
     } else {
-        println!(
-            "\n{:<12} {:<6} {:<6} {:>7} {:>7}  Task",
-            "Date", "Start", "End", "Focus", "Break"
-        );
-        println!("{}", "-".repeat(60));
-        for r in history.records.iter().rev().take(20) {
-            println!(
-                "{:<12} {:<6} {:<6} {:>6.1}m {:>6.1}m  {}",
-                r.date.to_string(),
-                r.start,
-                r.end,
-                r.focus_min,
-                r.break_min,
-                r.task
-            );
-        }
+        let latest: Vec<_> = history.records.iter().rev().take(20).collect();
+        print!("\n{}", stats::entries_table(&latest));
     }
     println!("\nHistory file: {}\n", history::history_path().display());
     Ok(())
