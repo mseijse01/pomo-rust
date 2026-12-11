@@ -456,10 +456,10 @@ mod tests {
 
     #[test]
     fn digit_view_shows_phase_counter_and_full_help_at_80x24() {
-        let state = TimerState::new(Config {
-            task: Some(crate::tasks::TaskRef::label("Email")),
-            ..Config::default()
-        });
+        let state = TimerState::new(
+            Config::default(),
+            Some(crate::tasks::TaskRef::label("Email")),
+        );
         let text = screen(&state, 80, 24);
         assert!(text.contains("WORK  (Pomodoro 1/4)"), "{text}");
         assert!(text.contains("Task: Email"));
@@ -469,7 +469,7 @@ mod tests {
 
     #[test]
     fn progress_view_shows_time_and_phase() {
-        let mut state = TimerState::new(Config::default());
+        let mut state = TimerState::new(Config::default(), None);
         state.toggle_view();
         let text = screen(&state, 80, 24);
         assert!(text.contains("25:00    WORK  1/4"), "{text}");
@@ -477,7 +477,7 @@ mod tests {
 
     #[test]
     fn skipped_segments_are_marked_in_history() {
-        let mut state = TimerState::new(Config::default());
+        let mut state = TimerState::new(Config::default(), None);
         state.advance_by(std::time::Duration::from_secs(90));
         state.skip_to_break();
         let text = screen(&state, 80, 24);
@@ -486,7 +486,7 @@ mod tests {
 
     #[test]
     fn tiny_terminals_do_not_panic() {
-        let mut state = TimerState::new(Config::default());
+        let mut state = TimerState::new(Config::default(), None);
         for _ in 0..2 {
             for (w, h) in [(1, 1), (10, 3), (20, 5), (40, 10), (200, 60)] {
                 render(&state, w, h);
@@ -519,7 +519,7 @@ mod tests {
 
     #[test]
     fn digits_are_centred_both_ways() {
-        let rows = render(&TimerState::new(Config::default()), 80, 24);
+        let rows = render(&TimerState::new(Config::default(), None), 80, 24);
         let digit_rows: Vec<usize> = (0..rows.len())
             .filter(|&y| rows[y].contains("██"))
             .collect();
@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn small_terminals_get_compact_digits() {
-        let text = screen(&TimerState::new(Config::default()), 30, 12);
+        let text = screen(&TimerState::new(Config::default(), None), 30, 12);
         assert!(text.contains("▀▀█"), "{text}");
         assert!(!text.contains("██████"));
     }
@@ -546,7 +546,7 @@ mod tests {
     #[test]
     fn screens_have_no_emoji() {
         let allowed = "█▀▄░▏▎▍▌▋▊▉─│┌┐└┘";
-        let mut state = TimerState::new(Config::default());
+        let mut state = TimerState::new(Config::default(), None);
         state.toggle_pause();
         for _ in 0..2 {
             let text = screen(&state, 80, 24);
@@ -584,7 +584,7 @@ mod tests {
 
     #[test]
     fn picker_lists_tasks_and_marks_the_selection() {
-        let state = TimerState::new(Config::default());
+        let state = TimerState::new(Config::default(), None);
         let mut picker = Picker::new(&tasks(&["Answer emails", "Write docs"]), None, true);
         picker.selected = 1;
         let text = render_with_picker(&state, &picker, 80, 24);
@@ -600,7 +600,7 @@ mod tests {
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut picker = Picker::new(&tasks(&refs), None, false);
         picker.selected = 29;
-        let state = TimerState::new(Config::default());
+        let state = TimerState::new(Config::default(), None);
         let text = render_with_picker(&state, &picker, 60, 12);
         assert!(text.contains("> 30. Task 30"), "{text}");
         // Tiny screens must not panic
@@ -610,10 +610,10 @@ mod tests {
 
     #[test]
     fn breaks_show_the_next_task_or_how_to_pick_one() {
-        let mut state = TimerState::new(Config {
-            task: Some(crate::tasks::TaskRef::label("Email")),
-            ..Config::default()
-        });
+        let mut state = TimerState::new(
+            Config::default(),
+            Some(crate::tasks::TaskRef::label("Email")),
+        );
         state.advance_by(std::time::Duration::from_secs(25 * 60));
         state.complete();
         assert!(screen(&state, 80, 24).contains("Next: Email"));
@@ -623,10 +623,10 @@ mod tests {
 
     #[test]
     fn early_finishes_and_notices_are_shown() {
-        let mut state = TimerState::new(Config {
-            task: Some(crate::tasks::TaskRef::label("Email")),
-            ..Config::default()
-        });
+        let mut state = TimerState::new(
+            Config::default(),
+            Some(crate::tasks::TaskRef::label("Email")),
+        );
         state.advance_by(std::time::Duration::from_secs(15 * 60));
         state.finish_early();
         state.show_notice("Done: Email");

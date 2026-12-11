@@ -114,7 +114,8 @@ pub enum ViewMode {
 }
 
 impl TimerState {
-    pub fn new(config: Config) -> Self {
+    /// A pomodoro about to run, on `task` if given.
+    pub fn new(config: Config, task: Option<TaskRef>) -> Self {
         let work_dur = Duration::from_secs(config.work_minutes as u64 * 60);
         Self {
             phase: Phase::Work,
@@ -122,7 +123,7 @@ impl TimerState {
             remaining: work_dur,
             total: work_dur,
             session_count: 0,
-            task: config.task.clone(),
+            task,
             last_work_task: None,
             notice: None,
             config,
@@ -356,7 +357,7 @@ mod tests {
     }
 
     fn state() -> TimerState {
-        TimerState::new(Config::default())
+        TimerState::new(Config::default(), None)
     }
 
     fn run_phase(s: &mut TimerState) -> Segment {
@@ -454,10 +455,7 @@ mod tests {
     }
 
     fn with_task(name: &str) -> TimerState {
-        TimerState::new(Config {
-            task: task(name),
-            ..Config::default()
-        })
+        TimerState::new(Config::default(), task(name))
     }
 
     #[test]

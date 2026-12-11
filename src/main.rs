@@ -199,15 +199,15 @@ fn main() -> anyhow::Result<()> {
                 long_break: cli.long_break,
                 long_break_every: cli.every,
                 notify_mode: cli.notify,
-                task: query.as_deref().map(resolve_task).transpose()?,
             };
+            let task = query.as_deref().map(resolve_task).transpose()?;
             // Check the history file before the screen takes over, so a
             // problem is reported here and not halfway through a pomodoro
             history::prepare(&history::history_path())?;
             if is_first_run() && !guide::welcome()? {
                 return Ok(());
             }
-            run_timer(config)?;
+            run_timer(config, task)?;
         }
     }
 
@@ -268,8 +268,8 @@ fn resolve_task(query: &str) -> anyhow::Result<TaskRef> {
     Ok(task)
 }
 
-fn run_timer(config: Config) -> anyhow::Result<()> {
-    let mut state = TimerState::new(config);
+fn run_timer(config: Config, task: Option<TaskRef>) -> anyhow::Result<()> {
+    let mut state = TimerState::new(config, task);
 
     // Pick up the long-break cycle if pomo ran a moment ago
     state.session_count =
