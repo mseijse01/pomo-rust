@@ -4,7 +4,9 @@ mod input;
 mod names;
 mod notification;
 mod stats;
+mod taskbar;
 mod tasks;
+mod theme;
 mod timer;
 mod ui;
 
@@ -15,82 +17,97 @@ use std::time::Duration;
 use config::{Config, NotifyMode};
 use timer::{Phase, Segment, TimerState};
 
+const USAGE: &str = "pomo [OPTIONS]           Start the timer
+       pomo <COMMAND> [ARGS]    Run a command: stats, task or history";
+
+const EXAMPLES: &str = "Examples:
+  pomo                         25 min work, 5 min breaks, 15 min long break every 4th
+  pomo -w 50 -s 10             50 min work, 10 min short breaks
+  pomo -t email                Work on the open task matching \"email\"
+  pomo task add \"Email\" -e 1   Add a task estimated at 1 pomodoro
+  pomo stats                   Focus totals, streaks and records
+
+Long option names (--work, --task, ...) also work.";
+
 #[derive(Parser)]
 #[command(
     name = "pomo",
     version,
-    about = "Terminal pomodoro timer with stats & tasks"
+    about = "Terminal pomodoro timer with stats and tasks",
+    override_usage = USAGE,
+    after_help = EXAMPLES
 )]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
 
-    /// Work duration in minutes
-    #[arg(short = 'w', long, default_value_t = 25,
+    /// Work minutes
+    #[arg(short = 'w', alias = "work", value_name = "MIN", default_value_t = 25,
           value_parser = clap::value_parser!(u32).range(1..))]
     work: u32,
 
-    /// Short break in minutes
-    #[arg(short = 's', long = "short-break", default_value_t = 5,
+    /// Short break minutes
+    #[arg(short = 's', alias = "short-break", value_name = "MIN", default_value_t = 5,
           value_parser = clap::value_parser!(u32).range(1..))]
     short_break: u32,
 
-    /// Long break in minutes
-    #[arg(short = 'l', long = "long-break", default_value_t = 15,
+    /// Long break minutes
+    #[arg(short = 'l', alias = "long-break", value_name = "MIN", default_value_t = 15,
           value_parser = clap::value_parser!(u32).range(1..))]
     long_break: u32,
 
-    /// Long break every N pomodoros
-    #[arg(short = 'e', long = "every", default_value_t = 4,
+    /// Long break after every N pomodoros
+    #[arg(short = 'e', alias = "every", value_name = "N", default_value_t = 4,
           value_parser = clap::value_parser!(u32).range(1..))]
     every: u32,
 
-    /// Notification mode: both, sound, desktop, none
-    #[arg(short = 'n', long = "notify", value_enum, default_value_t = NotifyMode::Both)]
+    /// Notifications when a timer ends
+    #[arg(short = 'n', alias = "notify", value_name = "MODE", value_enum,
+          default_value_t = NotifyMode::Both)]
     notify: NotifyMode,
 
-    /// Link this pomodoro to a task
-    #[arg(short = 't', long = "task")]
+    /// Task to work on: an open task's name, or any part of it
+    #[arg(short = 't', alias = "task", value_name = "TASK")]
     task: Option<String>,
 }
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Show analytics dashboard
+    /// Show focus totals, streaks and records
     Stats {
-        /// Filter stats by task name
-        #[arg(short = 't', long = "task")]
+        /// Only this task (name or part of it)
+        #[arg(short = 't', alias = "task", value_name = "TASK")]
         task: Option<String>,
     },
-    /// Manage tasks
+    /// Add, list, finish or remove tasks
     Task {
         #[command(subcommand)]
         action: TaskAction,
     },
-    /// Show recent session history
+    /// Show the last 20 history entries
     History,
 }
 
 #[derive(Subcommand)]
 enum TaskAction {
-    /// Add a new task
+    /// Add a task
     Add {
-        /// Task description
+        /// What the task is
         description: String,
         /// Estimated pomodoros
-        #[arg(short = 'e', long = "estimate")]
+        #[arg(short = 'e', alias = "estimate", value_name = "N")]
         estimate: Option<u32>,
     },
     /// List all tasks
     List,
     /// Mark a task as done
     Done {
-        /// Task ID
+        /// Task number, as shown by `pomo task list`
         id: u32,
     },
     /// Remove a task
     Remove {
-        /// Task ID
+        /// Task number, as shown by `pomo task list`
         id: u32,
     },
 }
@@ -195,7 +212,9 @@ fn run_timer(config: Config) -> anyhow::Result<()> {
     let args_str = String::new(); // Could reconstruct from config, but not critical
     let mut state = TimerState::new(config);
 
-    let result = run_timer_loop(&mut terminal, &mut state, &args_str);
+    let mut taskbar = taskbar::TaskbarProgress::from_env();
+    let result = run_timer_loop(&mut terminal, &mut state, &mut taskbar, &args_str);
+    taskbar.clear(&mut std::io::stdout())?;
 
     ratatui::try_restore()?;
 
@@ -205,11 +224,13 @@ fn run_timer(config: Config) -> anyhow::Result<()> {
 fn run_timer_loop(
     terminal: &mut DefaultTerminal,
     state: &mut TimerState,
+    taskbar: &mut taskbar::TaskbarProgress,
     args_str: &str,
 ) -> anyhow::Result<()> {
     loop {
         // Draw
         terminal.draw(|f| ui::draw(f, state))?;
+        taskbar.update(&mut std::io::stdout(), state)?;
 
         // Poll input
         if let Some(action) = input::poll_action(Duration::from_millis(100))? {
