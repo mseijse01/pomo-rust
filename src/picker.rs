@@ -1,21 +1,21 @@
 //! The task picker: open tasks plus "No task", chosen with the keyboard.
 
 use crate::input::PickerKey;
-use crate::tasks::Task;
+use crate::tasks::{Task, TaskRef};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice {
     /// What the list shows, e.g. "Answer emails  1/2"
     pub label: String,
-    /// The task name to use; None for "No task"
-    pub task: Option<String>,
+    /// The task to use; None for "No task"
+    pub task: Option<TaskRef>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     /// Still open
     Pending,
-    Chosen(Option<String>),
+    Chosen(Option<TaskRef>),
     Closed,
     Quit,
 }
@@ -31,7 +31,7 @@ pub struct Picker {
 impl Picker {
     /// Open tasks in list order, then "No task". The current task, if any,
     /// starts selected.
-    pub fn new(open_tasks: &[Task], current: Option<&str>, start_after: bool) -> Self {
+    pub fn new(open_tasks: &[Task], current: Option<&TaskRef>, start_after: bool) -> Self {
         let mut choices: Vec<Choice> = open_tasks
             .iter()
             .map(|t| Choice {
@@ -39,7 +39,7 @@ impl Picker {
                     Some(est) => format!("{}  {}/{est}", t.description, t.actual),
                     None => t.description.clone(),
                 },
-                task: Some(t.description.clone()),
+                task: Some(TaskRef::task(t)),
             })
             .collect();
         choices.push(Choice {
@@ -47,7 +47,7 @@ impl Picker {
             task: None,
         });
         let selected = current
-            .and_then(|name| choices.iter().position(|c| c.task.as_deref() == Some(name)))
+            .and_then(|cur| choices.iter().position(|c| c.task.as_ref() == Some(cur)))
             .unwrap_or(0);
         Self {
             choices,
@@ -83,9 +83,9 @@ impl Picker {
 mod tests {
     use super::*;
 
-    fn task(description: &str, estimate: Option<u32>, actual: u32) -> Task {
+    fn task(id: u32, description: &str, estimate: Option<u32>, actual: u32) -> Task {
         Task {
-            id: 1,
+            id,
             description: description.to_string(),
             estimate,
             actual,
@@ -95,38 +95,53 @@ mod tests {
         }
     }
 
-    fn picker(current: Option<&str>) -> Picker {
-        let tasks = [task("Email", Some(2), 1), task("Write docs", None, 0)];
-        Picker::new(&tasks, current, false)
+    fn tasks() -> [Task; 3] {
+        [
+            task(1, "Email", Some(2), 1),
+            task(2, "Write docs", None, 0),
+            task(3, "Write docs", None, 0),
+        ]
+    }
+
+    fn picker(current: Option<&TaskRef>) -> Picker {
+        Picker::new(&tasks(), current, false)
     }
 
     #[test]
     fn lists_tasks_with_progress_then_no_task() {
         let p = picker(None);
         let labels: Vec<&str> = p.choices.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, ["Email  1/2", "Write docs", "No task"]);
+        assert_eq!(
+            labels,
+            ["Email  1/2", "Write docs", "Write docs", "No task"]
+        );
         assert_eq!(p.selected, 0);
-        assert_eq!(picker(Some("Write docs")).selected, 1);
+        let second = TaskRef::task(&tasks()[2]);
+        assert_eq!(
+            picker(Some(&second)).selected,
+            2,
+            "the same task, not the same name"
+        );
     }
 
     #[test]
     fn moves_and_wraps_around() {
         let mut p = picker(None);
         assert_eq!(p.handle(PickerKey::Up), Outcome::Pending);
-        assert_eq!(p.selected, 2);
+        assert_eq!(p.selected, 3);
         p.handle(PickerKey::Down);
         assert_eq!(p.selected, 0);
         p.handle(PickerKey::Down);
         assert_eq!(
             p.handle(PickerKey::Choose),
-            Outcome::Chosen(Some("Write docs".into()))
+            Outcome::Chosen(Some(TaskRef::task(&tasks()[1])))
         );
     }
 
     #[test]
     fn numbers_choose_directly() {
         let mut p = picker(None);
-        assert_eq!(p.handle(PickerKey::Number(3)), Outcome::Chosen(None));
+        assert_eq!(p.handle(PickerKey::Number(4)), Outcome::Chosen(None));
         assert_eq!(
             p.handle(PickerKey::Number(9)),
             Outcome::Pending,

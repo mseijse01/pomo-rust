@@ -19,6 +19,33 @@ pub struct Task {
     pub completed_on: Option<NaiveDate>,
 }
 
+/// What the timer works on: a task from the list, or a free-form name that
+/// is logged but earns no task credit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskRef {
+    /// The task's number; None for a free-form name
+    pub id: Option<u32>,
+    /// What history logs and the screen shows
+    pub name: String,
+}
+
+impl TaskRef {
+    pub fn task(task: &Task) -> Self {
+        Self {
+            id: Some(task.id),
+            name: task.description.clone(),
+        }
+    }
+
+    /// A free-form name that matches no task.
+    pub fn label(name: impl Into<String>) -> Self {
+        Self {
+            id: None,
+            name: name.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskStore {
     pub next_id: u32,
@@ -82,19 +109,6 @@ impl TaskStore {
         }
     }
 
-    /// Mark the open task matching `name` done. Returns false if no single
-    /// open task matches.
-    pub fn complete_named(&mut self, name: &str, today: NaiveDate) -> bool {
-        match self.find_open(name) {
-            Match::Found(i) => {
-                self.tasks[i].done = true;
-                self.tasks[i].completed_on = Some(today);
-                true
-            }
-            _ => false,
-        }
-    }
-
     pub fn open(&self) -> impl Iterator<Item = &Task> {
         self.tasks.iter().filter(|t| !t.done)
     }
@@ -151,15 +165,15 @@ impl TaskStore {
         names::resolve(open, name)
     }
 
-    /// Add one pomodoro to the open task matching `name`. Returns false if
-    /// no single task matches.
-    pub fn credit(&mut self, name: &str) -> bool {
-        match self.find_open(name) {
-            Match::Found(i) => {
-                self.tasks[i].actual += 1;
+    /// Add one pomodoro to task `id`, done or not: the time went into it.
+    /// Returns false if there is no such task (e.g. it was removed).
+    pub fn credit(&mut self, id: u32) -> bool {
+        match self.tasks.iter_mut().find(|t| t.id == id) {
+            Some(task) => {
+                task.actual += 1;
                 true
             }
-            _ => false,
+            None => false,
         }
     }
 }
@@ -191,15 +205,19 @@ pub fn mark_done(id: u32) -> anyhow::Result<String> {
     Ok(task.map(|t| t.description.clone()).unwrap_or_default())
 }
 
-/// Mark the open task called `name` done (used by `d` in the timer).
-pub fn complete_task(name: &str) -> anyhow::Result<bool> {
+/// Mark the timer's task done (`d`). Returns false for a free-form name or
+/// a task that no longer exists.
+pub fn complete_task(task: &TaskRef) -> anyhow::Result<bool> {
+    let Some(id) = task.id else {
+        return Ok(false);
+    };
     let path = tasks_path();
     let mut store = TaskStore::load(&path)?;
-    let done = store.complete_named(name, today());
-    if done {
-        store.save(&path)?;
+    if store.mark_done(id, today()).is_err() {
+        return Ok(false);
     }
-    Ok(done)
+    store.save(&path)?;
+    Ok(true)
 }
 
 pub fn open_tasks() -> anyhow::Result<Vec<Task>> {
@@ -213,23 +231,26 @@ pub fn remove_task(id: u32) -> anyhow::Result<()> {
     store.save(&path)
 }
 
-pub fn increment_actual(task_name: &str) -> anyhow::Result<()> {
+/// Give the timer's task credit for one pomodoro. Free-form names get none.
+pub fn credit(task: &TaskRef) -> anyhow::Result<()> {
+    let Some(id) = task.id else {
+        return Ok(());
+    };
     let path = tasks_path();
     let mut store = TaskStore::load(&path)?;
-    if store.credit(task_name) {
+    if store.credit(id) {
         store.save(&path)?;
     }
     Ok(())
 }
 
-/// Turn the `--task` argument into the name the timer logs. A matching open
-/// task gives its full description, so history and task credit agree; a name
-/// matching no task is kept as a free-form label without task credit.
-pub fn resolve_timer_task(query: &str) -> anyhow::Result<(String, bool)> {
+/// Turn the TASK argument into what the timer works on: a matching open task
+/// (by number or name), or else the text itself as a free-form name.
+pub fn resolve_timer_task(query: &str) -> anyhow::Result<TaskRef> {
     let store = TaskStore::load(&tasks_path())?;
     Ok(match store.find_for_timer(query)? {
-        Some(i) => (store.tasks[i].description.clone(), true),
-        None => (query.trim().to_string(), false),
+        Some(i) => TaskRef::task(&store.tasks[i]),
+        None => TaskRef::label(query.trim()),
     })
 }
 
@@ -280,8 +301,8 @@ mod tests {
     }
 
     #[test]
-    fn credits_only_open_and_unambiguous_tasks() {
-        let mut s = store(&[
+    fn open_tasks_match_by_name() {
+        let s = store(&[
             ("Write docs", true),
             ("Write docs for API", false),
             ("Write docs", false),
@@ -290,10 +311,22 @@ mod tests {
         assert_eq!(s.find_open("write docs"), Match::Found(2));
         assert_eq!(s.find_open("review"), Match::Found(3));
         assert_eq!(s.find_open("write"), Match::Ambiguous(vec![1, 2]));
-        assert!(!s.credit("missing"));
-        assert!(s.credit("Write docs"));
-        assert_eq!(s.tasks[2].actual, 1);
-        assert_eq!(s.tasks[0].actual, 0);
+    }
+
+    #[test]
+    fn credit_goes_to_the_task_by_number_even_with_the_same_name() {
+        let mut s = store(&[("Email", false), ("Email", false), ("Email boss", false)]);
+        assert!(s.credit(2));
+        let actual: Vec<u32> = s.tasks.iter().map(|t| t.actual).collect();
+        assert_eq!(actual, [0, 1, 0]);
+        assert!(!s.credit(9), "no such task");
+    }
+
+    #[test]
+    fn credit_still_counts_for_a_task_marked_done_meanwhile() {
+        let mut s = store(&[("Email", true)]);
+        assert!(s.credit(1));
+        assert_eq!(s.tasks[0].actual, 1);
     }
 
     #[test]
@@ -332,7 +365,6 @@ mod tests {
         s.mark_done(1, day()).unwrap();
         s.mark_done(1, day().succ_opt().unwrap()).unwrap();
         assert_eq!(s.tasks[0].completed_on, Some(day()));
-        assert!(!s.complete_named("Email", day()), "already done");
     }
 
     #[test]
