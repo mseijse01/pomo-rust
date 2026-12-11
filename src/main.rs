@@ -299,34 +299,8 @@ fn open_picker(state: &mut TimerState) -> Option<Picker> {
 }
 
 fn log_session(segment: &Segment) -> anyhow::Result<()> {
-    let duration_min = (segment.elapsed.as_secs_f64() / 60.0 * 10.0).round() / 10.0;
-    // Too short to show up at 0.1 minute precision
-    if duration_min == 0.0 {
-        return Ok(());
+    match history::SessionRecord::from_segment(segment, chrono::Local::now()) {
+        Some(record) => history::append_session(&record),
+        None => Ok(()),
     }
-
-    let now = chrono::Local::now();
-    let start_time = segment.started_at.unwrap_or(now);
-    let (focus, brk) = if segment.phase == Phase::Work {
-        (duration_min, 0.0)
-    } else {
-        (0.0, duration_min)
-    };
-
-    let record = history::SessionRecord {
-        date: start_time.date_naive(),
-        start: start_time.format("%H:%M").to_string(),
-        end: now.format("%H:%M").to_string(),
-        minutes: duration_min,
-        focus_min: focus,
-        break_min: brk,
-        task: segment
-            .task
-            .as_ref()
-            .map(|t| t.name.clone())
-            .unwrap_or_default(),
-        args: String::new(),
-        pomodoro: Some(segment.counts_as_pomodoro()),
-    };
-    history::append_session(&record)
 }
