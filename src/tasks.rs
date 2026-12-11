@@ -114,20 +114,27 @@ impl TaskStore {
     }
 
     /// The open task the timer should use for `query`: a task number like
-    /// "3", or a name matched like everywhere else. Ok(None) if nothing
-    /// matches; an error for a finished task number or an ambiguous name.
+    /// "3" or "#3", or a name matched like everywhere else. A bare number
+    /// that is no task's number is tried as a name (a task called "2026").
+    /// Ok(None) if nothing matches; an error for a finished task number, a
+    /// number matching nothing, or an ambiguous name.
     pub fn find_for_timer(&self, query: &str) -> anyhow::Result<Option<usize>> {
-        if let Ok(id) = query.trim().trim_start_matches('#').parse::<u32>() {
-            return match self.tasks.iter().position(|t| t.id == id) {
+        let query = query.trim();
+        let by_number = query.starts_with('#');
+        if let Ok(id) = query.trim_start_matches('#').parse::<u32>() {
+            match self.tasks.iter().position(|t| t.id == id) {
                 Some(i) if self.tasks[i].done => {
                     anyhow::bail!(
                         "Task #{id} \"{}\" is already done",
                         self.tasks[i].description
                     )
                 }
-                Some(i) => Ok(Some(i)),
-                None => anyhow::bail!("There is no task #{id}. See them with: pomo tasks"),
-            };
+                Some(i) => return Ok(Some(i)),
+                None if by_number || matches!(self.find_open(query), Match::None) => {
+                    anyhow::bail!("There is no task #{id}. See them with: pomo tasks")
+                }
+                None => {} // a task named like the number
+            }
         }
         match self.find_open(query) {
             Match::Found(i) => Ok(Some(i)),
@@ -391,6 +398,15 @@ mod tests {
             ambiguous.contains("#2 Write docs, #3 Write tests"),
             "{ambiguous}"
         );
+    }
+
+    #[test]
+    fn numbers_fall_back_to_names_unless_marked_with_a_hash() {
+        let s = store(&[("Email", false), ("2026 planning", false)]);
+        assert_eq!(s.find_for_timer("2").unwrap(), Some(1), "task #2");
+        assert_eq!(s.find_for_timer("2026").unwrap(), Some(1), "by name");
+        assert!(s.find_for_timer("#2026").is_err(), "# means a number");
+        assert!(s.find_for_timer("45").is_err(), "matches nothing");
     }
 
     #[test]
