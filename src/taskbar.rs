@@ -66,7 +66,7 @@ impl Drop for TaskbarProgress {
 
 fn progress_value(state: &TimerState) -> (u8, u8) {
     let percent = (state.progress().clamp(0.0, 1.0) * 100.0).floor() as u8;
-    match state.status {
+    match state.status() {
         TimerStatus::Running => (NORMAL, percent),
         TimerStatus::Paused => (PAUSED, percent),
         TimerStatus::WaitingToStart => (HIDDEN, 0),
