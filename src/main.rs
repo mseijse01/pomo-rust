@@ -1,3 +1,4 @@
+mod cli;
 mod config;
 mod cycle;
 mod guide;
@@ -14,154 +15,25 @@ mod timer;
 mod ui;
 
 use chrono::Utc;
-use clap::{Parser, Subcommand};
 use ratatui::DefaultTerminal;
 use std::time::Duration;
 
-use config::{Config, NotifyMode};
+use cli::Command;
+use config::Config;
 use input::Action;
 use picker::Picker;
 use tasks::TaskRef;
 use timer::{Outcome, Phase, Segment, TimerState, TimerStatus};
 
-const USAGE: &str = "pomo [TASK] [OPTIONS]    Start the timer, optionally on a task
-       pomo <COMMAND>           Run a command (listed below)";
-
-const EXAMPLES: &str = "Examples:
-  pomo                         Pick a task, then start a 25-minute pomodoro
-  pomo email                   Start on the open task matching \"email\"
-  pomo 3                       Start on task #3
-  pomo -w 50 -s 10             50 min work, 10 min short breaks
-  pomo add \"Email\" -e 1        Add a task estimated at 1 pomodoro
-  pomo stats                   Focus totals, streaks and records
-
-New here? Run: pomo guide
-Long option names (--work, --notify, ...) also work.";
-
-#[derive(Parser)]
-#[command(
-    name = "pomo",
-    version,
-    about = "Terminal pomodoro timer with stats and tasks",
-    override_usage = USAGE,
-    after_help = EXAMPLES
-)]
-struct Cli {
-    #[command(subcommand)]
-    command: Option<Commands>,
-
-    /// Task to work on: its number, or its name or any part of it
-    #[arg(value_name = "TASK")]
-    task_arg: Option<String>,
-
-    /// Work minutes
-    #[arg(short = 'w', alias = "work", value_name = "MIN", default_value_t = 25,
-          value_parser = clap::value_parser!(u32).range(1..))]
-    work: u32,
-
-    /// Short break minutes
-    #[arg(short = 's', alias = "short-break", value_name = "MIN", default_value_t = 5,
-          value_parser = clap::value_parser!(u32).range(1..))]
-    short_break: u32,
-
-    /// Long break minutes
-    #[arg(short = 'l', alias = "long-break", value_name = "MIN", default_value_t = 15,
-          value_parser = clap::value_parser!(u32).range(1..))]
-    long_break: u32,
-
-    /// Long break after every N pomodoros
-    #[arg(short = 'e', alias = "every", value_name = "N", default_value_t = 4,
-          value_parser = clap::value_parser!(u32).range(1..))]
-    every: u32,
-
-    /// Notifications when a timer ends
-    #[arg(short = 'n', alias = "notify", value_name = "MODE", value_enum,
-          default_value_t = NotifyMode::Both)]
-    notify: NotifyMode,
-
-    /// Same as TASK (older form)
-    #[arg(
-        short = 't',
-        alias = "task",
-        value_name = "TASK",
-        hide = true,
-        conflicts_with = "task_arg"
-    )]
-    task: Option<String>,
-}
-
-#[derive(Subcommand)]
-enum Commands {
-    /// Add a task
-    Add {
-        /// What the task is
-        description: String,
-        /// Estimated pomodoros
-        #[arg(short = 'e', alias = "estimate", value_name = "N")]
-        estimate: Option<u32>,
-    },
-    /// List your tasks
-    Tasks,
-    /// Mark a task as done
-    Done {
-        /// Task number, as shown by `pomo tasks`
-        id: u32,
-    },
-    /// Remove a task
-    Remove {
-        /// Task number, as shown by `pomo tasks`
-        id: u32,
-    },
-    /// Show focus totals, streaks and records
-    Stats {
-        /// Only this task (name or part of it)
-        #[arg(short = 't', alias = "task", value_name = "TASK")]
-        task: Option<String>,
-    },
-    /// Show the last 20 history entries
-    History,
-    /// A short walkthrough of how pomo works
-    Guide,
-    /// Older form of add, tasks, done and remove
-    #[command(hide = true)]
-    Task {
-        #[command(subcommand)]
-        action: TaskAction,
-    },
-}
-
-#[derive(Subcommand)]
-enum TaskAction {
-    Add {
-        description: String,
-        #[arg(short = 'e', alias = "estimate", value_name = "N")]
-        estimate: Option<u32>,
-    },
-    List,
-    Done {
-        id: u32,
-    },
-    Remove {
-        id: u32,
-    },
-}
-
 fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
+    let command = cli::parse();
     config::ensure_data_dir()?;
 
-    match cli.command {
-        Some(Commands::Add {
+    match command {
+        Command::Add {
             description,
             estimate,
-        })
-        | Some(Commands::Task {
-            action:
-                TaskAction::Add {
-                    description,
-                    estimate,
-                },
-        }) => {
+        } => {
             let task = tasks::add_task(&description, estimate)?;
             let estimate = match task.estimate {
                 Some(1) => ", estimate 1 pomodoro".to_string(),
@@ -170,37 +42,20 @@ fn main() -> anyhow::Result<()> {
             };
             println!("Added task #{}: {}{estimate}", task.id, task.description);
         }
-        Some(Commands::Tasks)
-        | Some(Commands::Task {
-            action: TaskAction::List,
-        }) => tasks::print_task_list()?,
-        Some(Commands::Done { id })
-        | Some(Commands::Task {
-            action: TaskAction::Done { id },
-        }) => {
+        Command::Tasks => tasks::print_task_list()?,
+        Command::Done { id } => {
             let description = tasks::mark_done(id)?;
             println!("Done: #{id} {description}");
         }
-        Some(Commands::Remove { id })
-        | Some(Commands::Task {
-            action: TaskAction::Remove { id },
-        }) => {
+        Command::Remove { id } => {
             tasks::remove_task(id)?;
             println!("Task #{id} removed.");
         }
-        Some(Commands::Stats { task }) => stats::print_stats(task.as_deref())?,
-        Some(Commands::History) => print_history()?,
-        Some(Commands::Guide) => guide::print(),
-        None => {
-            let query = cli.task_arg.or(cli.task);
-            let config = Config {
-                work_minutes: cli.work,
-                short_break: cli.short_break,
-                long_break: cli.long_break,
-                long_break_every: cli.every,
-                notify_mode: cli.notify,
-            };
-            let task = query.as_deref().map(resolve_task).transpose()?;
+        Command::Stats { task } => stats::print_stats(task.as_deref())?,
+        Command::History => print_history()?,
+        Command::Guide => guide::print(),
+        Command::Timer { config, task } => {
+            let task = task.as_deref().map(resolve_task).transpose()?;
             // Check the history file before the screen takes over, so a
             // problem is reported here and not halfway through a pomodoro
             history::prepare(&history::history_path())?;
