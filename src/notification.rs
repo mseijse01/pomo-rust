@@ -1,7 +1,7 @@
 use crate::config::NotifyMode;
 
 /// What just finished.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     WorkDone,
     BreakDone,
