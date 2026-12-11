@@ -6,61 +6,114 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph, Row, Table},
 };
 
+use crate::theme;
 use crate::timer::{Phase, TimerState, TimerStatus, ViewMode};
 
-// ── Big digit font (5 rows high, 5 cols wide) ──────────────────────────────
-// Matches cli-pomodoro's FONT table exactly: digits are 5 cells wide,
-// colon is 3 cells wide.
+// ── Big digits ──────────────────────────────────────────────────────────────
+// One 3x5 pixel font ('#' = lit), drawn two ways:
+// - proportional: each pixel is two cells wide, since terminal cells are
+//   about twice as tall as wide, so digits look square rather than tall
+// - compact: half-blocks pack two pixel rows into one text row, for small
+//   terminals
 
-const DIGIT_HEIGHT: usize = 5;
-
-fn digit_lines(ch: char) -> [&'static str; 5] {
+fn glyph(ch: char) -> [&'static str; 5] {
     match ch {
-        '0' => ["█████", "█   █", "█   █", "█   █", "█████"],
-        '1' => ["    █", "    █", "    █", "    █", "    █"],
-        '2' => ["█████", "    █", "█████", "█    ", "█████"],
-        '3' => ["█████", "    █", "█████", "    █", "█████"],
-        '4' => ["█   █", "█   █", "█████", "    █", "    █"],
-        '5' => ["█████", "█    ", "█████", "    █", "█████"],
-        '6' => ["█████", "█    ", "█████", "█   █", "█████"],
-        '7' => ["█████", "    █", "    █", "    █", "    █"],
-        '8' => ["█████", "█   █", "█████", "█   █", "█████"],
-        '9' => ["█████", "█   █", "█████", "    █", "█████"],
-        ':' => ["   ", " █ ", "   ", " █ ", "   "],
-        _ => ["     ", "     ", "     ", "     ", "     "],
+        '0' => ["###", "#.#", "#.#", "#.#", "###"],
+        '1' => ["..#", "..#", "..#", "..#", "..#"],
+        '2' => ["###", "..#", "###", "#..", "###"],
+        '3' => ["###", "..#", "###", "..#", "###"],
+        '4' => ["#.#", "#.#", "###", "..#", "..#"],
+        '5' => ["###", "#..", "###", "..#", "###"],
+        '6' => ["###", "#..", "###", "#.#", "###"],
+        '7' => ["###", "..#", "..#", "..#", "..#"],
+        '8' => ["###", "#.#", "###", "#.#", "###"],
+        '9' => ["###", "#.#", "###", "..#", "###"],
+        ':' => [".", "#", ".", "#", "."],
+        _ => ["...", "...", "...", "...", "..."],
     }
 }
 
-fn build_big_time(time_str: &str) -> Vec<String> {
-    let chars: Vec<char> = time_str.chars().collect();
-    let mut rows = vec![String::new(); DIGIT_HEIGHT];
-    for (i, &ch) in chars.iter().enumerate() {
-        let lines = digit_lines(ch);
-        for (row_idx, line) in lines.iter().enumerate() {
+/// Proportional digits: 5 rows, pixels two cells wide, one pixel between glyphs.
+fn big_time(text: &str) -> Vec<String> {
+    let mut rows = vec![String::new(); 5];
+    for (i, ch) in text.chars().enumerate() {
+        for (row, pixels) in rows.iter_mut().zip(glyph(ch)) {
             if i > 0 {
-                rows[row_idx].push(' ');
+                row.push_str("  ");
             }
-            rows[row_idx].push_str(line);
+            for pixel in pixels.chars() {
+                row.push_str(if pixel == '#' { "██" } else { "  " });
+            }
         }
     }
     rows
 }
 
-// ── Colors ──────────────────────────────────────────────────────────────────
+/// Compact digits: 3 rows of half-blocks, one cell between glyphs.
+fn compact_time(text: &str) -> Vec<String> {
+    let mut rows = vec![String::new(); 3];
+    for (i, ch) in text.chars().enumerate() {
+        let g = glyph(ch);
+        for (r, row) in rows.iter_mut().enumerate() {
+            if i > 0 {
+                row.push(' ');
+            }
+            let top = g[2 * r].as_bytes();
+            let bottom = g.get(2 * r + 1).map(|b| b.as_bytes());
+            for (c, &t) in top.iter().enumerate() {
+                let b = bottom.is_some_and(|b| b[c] == b'#');
+                row.push(match (t == b'#', b) {
+                    (true, true) => '█',
+                    (true, false) => '▀',
+                    (false, true) => '▄',
+                    (false, false) => ' ',
+                });
+            }
+        }
+    }
+    rows
+}
+
+/// Proportional digits if they fit in `area` with some margin, else compact.
+fn time_rows(text: &str, area: Rect) -> Vec<String> {
+    let big = big_time(text);
+    let width = big[0].chars().count() as u16;
+    // Block around the digits: title, task, gap, 5 digit rows, gap, status
+    if width + 4 <= area.width && area.height >= 10 {
+        big
+    } else {
+        compact_time(text)
+    }
+}
+
+// ── Colours ─────────────────────────────────────────────────────────────────
 
 fn phase_color(phase: Phase) -> Color {
     match phase {
-        Phase::Work => Color::Red,
-        Phase::ShortBreak => Color::Green,
-        Phase::LongBreak => Color::Cyan,
+        Phase::Work => theme::WORK,
+        Phase::ShortBreak => theme::SHORT_BREAK,
+        Phase::LongBreak => theme::LONG_BREAK,
     }
+    .color()
 }
 
 fn status_fg(state: &TimerState) -> Color {
     match state.status {
-        TimerStatus::Paused => Color::Yellow,
-        TimerStatus::WaitingToStart => Color::DarkGray,
-        _ => phase_color(state.phase),
+        TimerStatus::Paused => theme::PAUSED.color(),
+        TimerStatus::WaitingToStart => theme::MUTED.color(),
+        TimerStatus::Running => phase_color(state.phase),
+    }
+}
+
+fn faint() -> Style {
+    Style::default().fg(theme::FAINT.color())
+}
+
+fn status_text(state: &TimerState) -> &'static str {
+    match state.status {
+        TimerStatus::Paused => "PAUSED, press space to resume",
+        TimerStatus::WaitingToStart => "Ready, press space to start",
+        TimerStatus::Running => "",
     }
 }
 
@@ -74,153 +127,131 @@ pub fn draw(frame: &mut Frame, state: &TimerState) {
 }
 
 fn draw_digits(frame: &mut Frame, state: &TimerState) {
-    let area = frame.area();
     let color = status_fg(state);
+    let [body, help_area] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(frame.area());
 
-    // Vertical layout: header, big digits, spacer, history, help
-    let chunks = Layout::vertical([
-        Constraint::Length(3), // header
-        Constraint::Length(7), // big digits (5 rows + padding)
-        Constraint::Length(2), // status line
-        Constraint::Min(3),    // session history
-        Constraint::Length(2), // help bar
+    // The title, digits and status form one block centred on the screen;
+    // the history goes underneath if there is room.
+    let digits = time_rows(&state.remaining_display(), body);
+    let block = center_vertically(body, digits.len() as u16 + 5);
+    let [title_area, task_area, _, digits_area, _, status_area] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(digits.len() as u16),
+        Constraint::Length(1),
+        Constraint::Length(1),
     ])
-    .split(area);
+    .areas(block);
 
-    // ── Header ──
-    let session_label = format!(
+    let title = format!(
         "{}  (Pomodoro {}/{})",
         state.phase.label(),
         state.cycle_position(),
         state.config.long_break_every
     );
-    let mut header_lines = vec![Line::from(Span::styled(
-        session_label,
-        Style::default().fg(color).add_modifier(Modifier::BOLD),
-    ))];
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            title,
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ))
+        .alignment(Alignment::Center),
+        title_area,
+    );
     if let Some(ref task) = state.config.task {
-        header_lines.push(Line::from(Span::styled(
-            format!("Task: {task}"),
-            Style::default().fg(Color::White),
-        )));
-    }
-    let header = Paragraph::new(header_lines)
-        .alignment(Alignment::Center)
-        .block(
-            Block::default()
-                .borders(Borders::BOTTOM)
-                .border_style(Style::default().fg(Color::DarkGray)),
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                format!("Task: {task}"),
+                Style::default().fg(theme::TASK.color()),
+            ))
+            .alignment(Alignment::Center),
+            task_area,
         );
-    frame.render_widget(header, chunks[0]);
-
-    // ── Big digits ──
-    let time_str = state.remaining_display();
-    let big_lines = build_big_time(&time_str);
-    let digit_text: Vec<Line> = big_lines
-        .iter()
-        .map(|row| Line::from(Span::styled(row.as_str(), Style::default().fg(color))))
-        .collect();
-    let digits = Paragraph::new(digit_text).alignment(Alignment::Center);
-    let digit_area = centered_rect_vertical(chunks[1], DIGIT_HEIGHT as u16);
-    frame.render_widget(digits, digit_area);
-
-    // ── Status line ──
-    let status_text = match state.status {
-        TimerStatus::Paused => "⏸ PAUSED",
-        TimerStatus::WaitingToStart => "Ready — press space to start",
-        TimerStatus::Running => "Running",
-    };
-    let mut status_lines = vec![Line::from(Span::styled(
-        status_text,
-        Style::default().fg(match state.status {
-            TimerStatus::Paused => Color::Yellow,
-            TimerStatus::WaitingToStart => Color::DarkGray,
-            TimerStatus::Running => Color::DarkGray,
-        }),
-    ))];
-    if state.muted {
-        status_lines[0].spans.push(Span::styled(
-            "  [muted]",
-            Style::default().fg(Color::DarkGray),
-        ));
     }
-    let status = Paragraph::new(status_lines).alignment(Alignment::Center);
-    frame.render_widget(status, chunks[2]);
 
-    // ── Session history ──
-    draw_history(frame, state, chunks[3]);
+    let digit_lines: Vec<Line> = digits
+        .into_iter()
+        .map(|row| Line::styled(row, Style::default().fg(color)))
+        .collect();
+    frame.render_widget(
+        Paragraph::new(digit_lines).alignment(Alignment::Center),
+        digits_area,
+    );
 
-    // ── Help bar ──
+    let mut status = vec![Span::styled(status_text(state), Style::default().fg(color))];
+    if state.muted {
+        status.push(Span::styled("  [muted]", faint()));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(status)).alignment(Alignment::Center),
+        status_area,
+    );
+
+    let history_top = block.bottom() + 1;
+    if body.bottom() >= history_top + 3 {
+        let history = Rect {
+            y: history_top,
+            height: body.bottom() - history_top,
+            ..body
+        };
+        draw_history(frame, state, history);
+    }
+
     let mute_label = if state.muted { "m unmute" } else { "m mute" };
-    let help_style = Style::default().fg(Color::DarkGray);
     let help = Paragraph::new(vec![
-        Line::from(Span::styled(
+        Line::styled(
             "space pause    1/5/0 +1/5/10m    r restart    v bar",
-            help_style,
-        )),
-        Line::from(Span::styled(
+            faint(),
+        ),
+        Line::styled(
             format!("b break    w work    {mute_label}    q quit"),
-            help_style,
-        )),
+            faint(),
+        ),
     ])
     .alignment(Alignment::Center);
-    frame.render_widget(help, chunks[4]);
+    frame.render_widget(help, help_area);
 }
 
 fn draw_progress_bar(frame: &mut Frame, state: &TimerState) {
     let area = frame.area();
     let color = status_fg(state);
-    let dim_color = Color::DarkGray;
 
-    // The progress bar fills the full screen, same as cli-pomodoro:
-    // 5 rows of solid bar, centered vertically, with time + label below.
-    let chunks = Layout::vertical([
-        Constraint::Min(1),    // top padding
-        Constraint::Length(5), // progress bar (5 rows, matching digit height)
-        Constraint::Length(1), // spacer
-        Constraint::Length(3), // time + phase + status
-        Constraint::Min(1),    // bottom padding
+    // Full-screen bar like cli-pomodoro: 5 rows, with time and labels below,
+    // the whole group centred vertically.
+    let group = center_vertically(area, 5 + 1 + 3);
+    let [bar_area, _, label_area] = Layout::vertical([
+        Constraint::Length(5),
+        Constraint::Length(1),
+        Constraint::Length(3),
     ])
-    .split(area);
+    .areas(group);
 
-    // ── 5-row progress bar using block chars ──
-    // Uses █ for filled and ░ for empty, with 1/8-cell fractional fill
-    // via Unicode eighth-blocks (▏▎▍▌▋▊▉), just like cli-pomodoro.
+    // █ for filled and ░ for empty, with 1/8-cell precision via the
+    // eighth blocks (▏▎▍▌▋▊▉)
     let bar_width = (area.width as usize).saturating_sub(4).min(60);
     let progress = state.progress().clamp(0.0, 1.0);
     let eighths = (progress * bar_width as f64 * 8.0) as usize;
     let full_cells = eighths / 8;
     let partial = eighths % 8;
-
     let eighth_chars = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
-    let mut bar_str = String::new();
-    for _ in 0..full_cells {
-        bar_str.push('█');
-    }
-    bar_str.push_str(eighth_chars[partial]);
-    let remaining = bar_width - full_cells - if partial > 0 { 1 } else { 0 };
-    for _ in 0..remaining {
-        bar_str.push('░');
-    }
+    let filled = "█".repeat(full_cells) + eighth_chars[partial];
+    let empty_cells = bar_width - full_cells - usize::from(partial > 0);
+    let empty = "░".repeat(empty_cells);
 
-    // Render the same bar on all 5 rows
     let bar_lines: Vec<Line> = (0..5)
         .map(|_| {
-            let mut spans = Vec::new();
-            // Split the bar string into filled part (colored) and empty part (dim)
-            let fill_chars = full_cells + if partial > 0 { 1 } else { 0 };
-            let filled: String = bar_str.chars().take(fill_chars).collect();
-            let empty: String = bar_str.chars().skip(fill_chars).collect();
-            spans.push(Span::styled(filled, Style::default().fg(color)));
-            spans.push(Span::styled(empty, Style::default().fg(dim_color)));
-            Line::from(spans)
+            Line::from(vec![
+                Span::styled(filled.clone(), Style::default().fg(color)),
+                Span::styled(empty.clone(), faint()),
+            ])
         })
         .collect();
+    frame.render_widget(
+        Paragraph::new(bar_lines).alignment(Alignment::Center),
+        bar_area,
+    );
 
-    let bar = Paragraph::new(bar_lines).alignment(Alignment::Center);
-    frame.render_widget(bar, chunks[1]);
-
-    // ── Time + phase label ──
     let label = format!(
         "{}    {}  {}/{}",
         state.remaining_display(),
@@ -228,47 +259,39 @@ fn draw_progress_bar(frame: &mut Frame, state: &TimerState) {
         state.cycle_position(),
         state.config.long_break_every
     );
-    let mut lines = vec![Line::from(Span::styled(
+    let mut lines = vec![Line::styled(
         label,
         Style::default().fg(color).add_modifier(Modifier::BOLD),
-    ))];
+    )];
     if let Some(ref task) = state.config.task {
-        lines.push(Line::from(Span::styled(
+        lines.push(Line::styled(
             task.as_str(),
-            Style::default().fg(Color::White),
-        )));
+            Style::default().fg(theme::TASK.color()),
+        ));
     }
-
-    // Status
-    let status_text = match state.status {
-        TimerStatus::Paused => "⏸ PAUSED — space to resume",
-        TimerStatus::WaitingToStart => "Ready — press space to start",
-        _ => "v digits    space pause    q quit",
+    let hint = match state.status {
+        TimerStatus::Running => "v digits    space pause    q quit",
+        _ => status_text(state),
     };
-    lines.push(Line::from(Span::styled(
-        status_text,
-        Style::default().fg(Color::DarkGray),
-    )));
-
-    let time_label = Paragraph::new(lines).alignment(Alignment::Center);
-    frame.render_widget(time_label, chunks[3]);
+    lines.push(Line::styled(hint, faint()));
+    frame.render_widget(
+        Paragraph::new(lines).alignment(Alignment::Center),
+        label_area,
+    );
 }
 
 // ── History table in digit view ─────────────────────────────────────────────
 
 fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
+    let block = Block::default()
+        .title(" History ")
+        .borders(Borders::TOP)
+        .border_style(faint());
+
     if state.completed.is_empty() {
-        let empty = Paragraph::new(Line::from(Span::styled(
-            "No completed sessions yet",
-            Style::default().fg(Color::DarkGray),
-        )))
-        .alignment(Alignment::Center)
-        .block(
-            Block::default()
-                .title(" History ")
-                .borders(Borders::TOP)
-                .border_style(Style::default().fg(Color::DarkGray)),
-        );
+        let empty = Paragraph::new(Line::styled("No completed pomodoros yet", faint()))
+            .alignment(Alignment::Center)
+            .block(block);
         frame.render_widget(empty, area);
         return;
     }
@@ -281,10 +304,10 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
         .take(area.height.saturating_sub(2) as usize)
         .map(|(i, seg)| {
             // Skipped segments are dimmed so they don't read as full pomodoros
-            let pc = if seg.completed {
+            let color = if seg.completed {
                 phase_color(seg.phase)
             } else {
-                Color::DarkGray
+                theme::FAINT.color()
             };
             let mins = seg.elapsed.as_secs() / 60;
             let secs = seg.elapsed.as_secs() % 60;
@@ -295,7 +318,7 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
                 if seg.completed { "" } else { "skipped" }.to_string(),
                 seg.task.clone().unwrap_or_default(),
             ])
-            .style(Style::default().fg(pc))
+            .style(Style::default().fg(color))
         })
         .collect();
 
@@ -309,27 +332,21 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
             Constraint::Min(10),
         ],
     )
-    .block(
-        Block::default()
-            .title(" History ")
-            .borders(Borders::TOP)
-            .border_style(Style::default().fg(Color::DarkGray)),
-    );
+    .block(block);
     frame.render_widget(table, area);
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
-fn centered_rect_vertical(area: Rect, height: u16) -> Rect {
+/// A `height`-row strip centred vertically in `area` (all of it if too small).
+fn center_vertically(area: Rect, height: u16) -> Rect {
     if area.height <= height {
         return area;
     }
-    let pad = (area.height - height) / 2;
     Rect {
-        x: area.x,
-        y: area.y + pad,
-        width: area.width,
+        y: area.y + (area.height - height) / 2,
         height,
+        ..area
     }
 }
 
@@ -363,7 +380,7 @@ mod tests {
         assert!(text.contains("WORK  (Pomodoro 1/4)"), "{text}");
         assert!(text.contains("Task: Email"));
         assert!(text.contains("q quit"), "help line cut off:\n{text}");
-        assert!(text.contains("█████"), "big digits missing");
+        assert!(text.contains("██████"), "big digits missing");
     }
 
     #[test]
@@ -390,6 +407,71 @@ mod tests {
             for (w, h) in [(1, 1), (10, 3), (20, 5), (40, 10), (200, 60)] {
                 render(&state, w, h);
             }
+            state.toggle_view();
+        }
+    }
+
+    #[test]
+    fn digits_match_the_chosen_styles() {
+        assert_eq!(
+            big_time("25:00"),
+            [
+                "██████  ██████      ██████  ██████",
+                "    ██  ██      ██  ██  ██  ██  ██",
+                "██████  ██████      ██  ██  ██  ██",
+                "██          ██  ██  ██  ██  ██  ██",
+                "██████  ██████      ██████  ██████",
+            ]
+        );
+        assert_eq!(
+            compact_time("25:00"),
+            [
+                "▀▀█ █▀▀ ▄ █▀█ █▀█",
+                "█▀▀ ▀▀█ ▄ █ █ █ █",
+                "▀▀▀ ▀▀▀   ▀▀▀ ▀▀▀"
+            ]
+        );
+    }
+
+    #[test]
+    fn digits_are_centred_both_ways() {
+        let rows = render(&TimerState::new(Config::default()), 80, 24);
+        let digit_rows: Vec<usize> = (0..rows.len())
+            .filter(|&y| rows[y].contains("██"))
+            .collect();
+        assert_eq!(digit_rows.len(), 5);
+        // The body is 22 rows (2 are the help bar); the 10-row block sits mid-body
+        let middle = (digit_rows[0] + digit_rows[4]) as f64 / 2.0;
+        assert!(
+            (middle - 11.0).abs() <= 1.0,
+            "digits centred at row {middle}"
+        );
+        let first = &rows[digit_rows[0]];
+        let left = first.chars().take_while(|c| *c == ' ').count();
+        let right = first.chars().rev().take_while(|c| *c == ' ').count();
+        assert!(left.abs_diff(right) <= 1, "left {left}, right {right}");
+    }
+
+    #[test]
+    fn small_terminals_get_compact_digits() {
+        let text = screen(&TimerState::new(Config::default()), 30, 12);
+        assert!(text.contains("▀▀█"), "{text}");
+        assert!(!text.contains("██████"));
+    }
+
+    #[test]
+    fn screens_have_no_emoji() {
+        let allowed = "█▀▄░▏▎▍▌▋▊▉─";
+        let mut state = TimerState::new(Config::default());
+        state.toggle_pause();
+        for _ in 0..2 {
+            let text = screen(&state, 80, 24);
+            assert!(text.contains("PAUSED"), "{text}");
+            let odd: String = text
+                .chars()
+                .filter(|c| !c.is_ascii() && !allowed.contains(*c))
+                .collect();
+            assert!(odd.is_empty(), "unexpected symbols: {odd}");
             state.toggle_view();
         }
     }

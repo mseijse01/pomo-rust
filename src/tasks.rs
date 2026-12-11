@@ -177,7 +177,7 @@ pub fn print_task_list() -> anyhow::Result<()> {
     );
     println!("{}", "-".repeat(70));
     for t in &tasks {
-        let status = if t.done { "✓" } else { "○" };
+        let status = if t.done { "done" } else { "open" };
         let est = t
             .estimate
             .map(|e| e.to_string())
