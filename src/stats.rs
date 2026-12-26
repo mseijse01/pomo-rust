@@ -287,6 +287,10 @@ fn plural(n: usize, word: &str) -> String {
 struct Paint(bool);
 
 impl Paint {
+    fn heading(&self, title: &str) -> String {
+        self.wrap(&theme::LONG_BREAK.ansi(), &format!("--- {title} ---"))
+    }
+
     fn wrap(&self, code: &str, text: &str) -> String {
         if self.0 {
             format!("\x1b[{code}m{text}\x1b[0m")
@@ -304,9 +308,30 @@ fn render(
     color: bool,
 ) -> Result<String, std::fmt::Error> {
     let p = Paint(color);
-    let heading = |title: &str| p.wrap(&theme::LONG_BREAK.ansi(), &format!("--- {title} ---"));
     let mut out = String::new();
+    render_totals(&mut out, s, task_counts, task, &p)?;
+    render_balance(&mut out, s.all, &p)?;
+    render_week(&mut out, &s.last_7_days, &p)?;
+    if let Some(r) = &s.records {
+        render_records(&mut out, r, &p)?;
+    }
+    writeln!(out)?;
+    writeln!(out, "{}", p.heading("Recent Entries"))?;
+    out.push_str(&entries_table(recent));
+    writeln!(out)?;
+    Ok(out)
+}
 
+type Section = Result<(), std::fmt::Error>;
+
+/// Title, today / 7 days / all time, streaks and tasks done.
+fn render_totals(
+    out: &mut String,
+    s: &Summary,
+    task_counts: Option<TaskTotals>,
+    task: Option<&str>,
+    p: &Paint,
+) -> Section {
     writeln!(out)?;
     writeln!(out, "================ POMODORO ANALYTICS ================")?;
     if let Some(task) = task {
@@ -353,46 +378,48 @@ fn render(
             )
         )?;
     }
+    Ok(())
+}
 
-    // ── Focus vs break balance ──
-    let total = s.all.focus + s.all.brk;
-    if total > 0.0 {
-        writeln!(out)?;
-        writeln!(out, "{}", heading("Focus vs. Break Balance"))?;
-        let focus_pct = s.all.focus / total * 100.0;
-        let filled = ((focus_pct / 100.0 * 24.0).round() as usize).min(24);
-        let bar: String = "█".repeat(filled) + &"░".repeat(24 - filled);
-        let ratio = if s.all.brk > 0.0 {
-            format!("{:.1} : 1", s.all.focus / s.all.brk)
-        } else {
-            "All Focus (no breaks logged)".to_string()
-        };
-        writeln!(
-            out,
-            "{}",
-            p.wrap(
-                &theme::PAUSED.ansi(),
-                &format!(
-                    "[{bar}] {focus_pct:.1}% Focus / {:.1}% Break",
-                    100.0 - focus_pct
-                )
-            )
-        )?;
-        writeln!(
-            out,
-            "Ratio:      {ratio}  (Standard 25/5 Pomodoro = 5.0 : 1)"
-        )?;
+/// All-time focus vs. break bar and ratio; nothing if nothing is logged.
+fn render_balance(out: &mut String, all: Totals, p: &Paint) -> Section {
+    let total = all.focus + all.brk;
+    if total <= 0.0 {
+        return Ok(());
     }
-
-    // ── Last 7 days ──
     writeln!(out)?;
-    writeln!(out, "{}", heading("Last 7 Days (Focus)"))?;
-    let max_day = s
-        .last_7_days
-        .iter()
-        .map(|d| d.focus)
-        .fold(1.0_f64, f64::max);
-    for day in &s.last_7_days {
+    writeln!(out, "{}", p.heading("Focus vs. Break Balance"))?;
+    let focus_pct = all.focus / total * 100.0;
+    let filled = ((focus_pct / 100.0 * 24.0).round() as usize).min(24);
+    let bar: String = "█".repeat(filled) + &"░".repeat(24 - filled);
+    let ratio = if all.brk > 0.0 {
+        format!("{:.1} : 1", all.focus / all.brk)
+    } else {
+        "All Focus (no breaks logged)".to_string()
+    };
+    writeln!(
+        out,
+        "{}",
+        p.wrap(
+            &theme::PAUSED.ansi(),
+            &format!(
+                "[{bar}] {focus_pct:.1}% Focus / {:.1}% Break",
+                100.0 - focus_pct
+            )
+        )
+    )?;
+    writeln!(
+        out,
+        "Ratio:      {ratio}  (Standard 25/5 Pomodoro = 5.0 : 1)"
+    )
+}
+
+/// One bar per day, scaled to the best of the 7.
+fn render_week(out: &mut String, days: &[Day], p: &Paint) -> Section {
+    writeln!(out)?;
+    writeln!(out, "{}", p.heading("Last 7 Days (Focus)"))?;
+    let max_day = days.iter().map(|d| d.focus).fold(1.0_f64, f64::max);
+    for day in days {
         let visual = if day.focus > 0.0 {
             let len = ((day.focus / max_day) * 20.0).round() as usize;
             "▇".repeat(len.max(1))
@@ -407,61 +434,65 @@ fn render(
             day.brk
         )?;
     }
+    Ok(())
+}
 
-    // ── Records ──
-    if let Some(r) = &s.records {
-        writeln!(out)?;
-        writeln!(out, "{}", heading("Deep Stats & Records"))?;
-        writeln!(
-            out,
-            "Averages:   {:.1}m / active day | {}",
-            r.avg_per_day,
-            match r.avg_per_pomodoro {
-                Some(avg) => format!("{avg:.1}m / pomodoro"),
-                None => "no full pomodoros yet".to_string(),
-            }
-        )?;
-        writeln!(
-            out,
-            "Records:    Best day {} ({:.0}m) | Longest focus {:.0}m",
-            r.best_day, r.best_day_focus, r.longest
-        )?;
-        if let Some((hour, minutes)) = r.peak_hour {
-            writeln!(
-                out,
-                "Peak Hour:  {hour:02}:00 - {hour:02}:59 ({minutes:.0}m total focus)"
-            )?;
-        }
-        if let Some([morning, afternoon, evening, night]) = r.time_split {
-            writeln!(
-                out,
-                "Time Split: Morning {morning:.0}% | Afternoon {afternoon:.0}% | Evening {evening:.0}% | Night {night:.0}%"
-            )?;
-        }
-    }
-
-    // ── Recent entries ──
+fn render_records(out: &mut String, r: &Records, p: &Paint) -> Section {
     writeln!(out)?;
-    writeln!(out, "{}", heading("Recent Entries"))?;
+    writeln!(out, "{}", p.heading("Deep Stats & Records"))?;
     writeln!(
         out,
-        "{:<12} {:<6} {:<6} {:>7} {:>7}  Task",
-        "Date", "Start", "End", "Focus", "Break"
+        "Averages:   {:.1}m / active day | {}",
+        r.avg_per_day,
+        match r.avg_per_pomodoro {
+            Some(avg) => format!("{avg:.1}m / pomodoro"),
+            None => "no full pomodoros yet".to_string(),
+        }
     )?;
-    for r in recent {
+    writeln!(
+        out,
+        "Records:    Best day {} ({:.0}m) | Longest focus {:.0}m",
+        r.best_day, r.best_day_focus, r.longest
+    )?;
+    if let Some((hour, minutes)) = r.peak_hour {
         writeln!(
             out,
-            "{:<12} {:<6} {:<6} {:>6.1}m {:>6.1}m  {}",
+            "Peak Hour:  {hour:02}:00 - {hour:02}:59 ({minutes:.0}m total focus)"
+        )?;
+    }
+    if let Some([morning, afternoon, evening, night]) = r.time_split {
+        writeln!(
+            out,
+            "Time Split: Morning {morning:.0}% | Afternoon {afternoon:.0}% | Evening {evening:.0}% | Night {night:.0}%"
+        )?;
+    }
+    Ok(())
+}
+
+/// History rows as a table, in the order given. Shared by `pomo stats`
+/// and `pomo history`.
+pub fn entries_table(rows: &[&SessionRecord]) -> String {
+    let mut out = format!(
+        "{:<12} {:<6} {:<6} {:>7} {:>7}  Task\n{}\n",
+        "Date",
+        "Start",
+        "End",
+        "Focus",
+        "Break",
+        "-".repeat(60)
+    );
+    for r in rows {
+        out += &format!(
+            "{:<12} {:<6} {:<6} {:>6.1}m {:>6.1}m  {}\n",
             r.date.to_string(),
             r.start,
             r.end,
             r.focus_min,
             r.break_min,
             r.task
-        )?;
+        );
     }
-    writeln!(out)?;
-    Ok(out)
+    out
 }
 
 #[cfg(test)]
