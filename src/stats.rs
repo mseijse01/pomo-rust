@@ -150,7 +150,7 @@ fn records(rows: &[&SessionRecord], active: &BTreeSet<NaiveDate>, all: Totals) -
                 .iter()
                 .filter(|r| r.is_pomodoro())
                 .fold((0.0, 0), |(sum, n), r| (sum + r.focus_min, n + 1));
-            (count > 0).then(|| sum / count as f64)
+            (count > 0).then_some(sum / count as f64)
         },
         best_day,
         best_day_focus,
