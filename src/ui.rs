@@ -115,11 +115,11 @@ fn task_line(state: &TimerState) -> Line<'static> {
     let working = state.phase == Phase::Work && state.status != TimerStatus::WaitingToStart;
     match &state.task {
         Some(task) if working => Line::styled(
-            format!("Task: {task}"),
+            format!("Task: {}", task.name),
             Style::default().fg(theme::TASK.color()),
         ),
         Some(task) => Line::styled(
-            format!("Next: {task}"),
+            format!("Next: {}", task.name),
             Style::default().fg(theme::TASK.color()),
         ),
         None => Line::styled("No task, press t to pick one", faint()),
@@ -339,7 +339,10 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
                 format!("{:02}:{:02}", mins, secs),
                 seg.phase.label().to_string(),
                 label.to_string(),
-                seg.task.clone().unwrap_or_default(),
+                seg.task
+                    .as_ref()
+                    .map(|t| t.name.clone())
+                    .unwrap_or_default(),
             ])
             .style(Style::default().fg(color))
         })
@@ -454,7 +457,7 @@ mod tests {
     #[test]
     fn digit_view_shows_phase_counter_and_full_help_at_80x24() {
         let state = TimerState::new(Config {
-            task: Some("Email".to_string()),
+            task: Some(crate::tasks::TaskRef::label("Email")),
             ..Config::default()
         });
         let text = screen(&state, 80, 24);
@@ -608,7 +611,7 @@ mod tests {
     #[test]
     fn breaks_show_the_next_task_or_how_to_pick_one() {
         let mut state = TimerState::new(Config {
-            task: Some("Email".into()),
+            task: Some(crate::tasks::TaskRef::label("Email")),
             ..Config::default()
         });
         state.advance_by(std::time::Duration::from_secs(25 * 60));
@@ -621,7 +624,7 @@ mod tests {
     #[test]
     fn early_finishes_and_notices_are_shown() {
         let mut state = TimerState::new(Config {
-            task: Some("Email".into()),
+            task: Some(crate::tasks::TaskRef::label("Email")),
             ..Config::default()
         });
         state.advance_by(std::time::Duration::from_secs(15 * 60));

@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use crate::tasks::TaskRef;
+
 #[derive(Debug, Clone, PartialEq, Eq, clap::ValueEnum)]
 pub enum NotifyMode {
     Both,
@@ -15,7 +17,7 @@ pub struct Config {
     pub long_break: u32,
     pub long_break_every: u32,
     pub notify_mode: NotifyMode,
-    pub task: Option<String>,
+    pub task: Option<TaskRef>,
 }
 
 impl Default for Config {

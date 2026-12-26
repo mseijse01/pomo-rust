@@ -21,6 +21,7 @@ use std::time::Duration;
 use config::{Config, NotifyMode};
 use input::Action;
 use picker::Picker;
+use tasks::TaskRef;
 use timer::{Phase, Segment, TimerState, TimerStatus};
 
 const USAGE: &str = "pomo [TASK] [OPTIONS]    Start the timer, optionally on a task
@@ -248,14 +249,15 @@ fn print_history() -> anyhow::Result<()> {
 
 /// Resolve the task argument before the timer starts, so a typo or an
 /// ambiguous name is reported up front rather than silently earning no credit.
-fn resolve_task(query: &str) -> anyhow::Result<String> {
-    let (name, is_task) = tasks::resolve_timer_task(query)?;
-    if !is_task {
+fn resolve_task(query: &str) -> anyhow::Result<TaskRef> {
+    let task = tasks::resolve_timer_task(query)?;
+    if task.id.is_none() {
         eprintln!(
-            "note: no open task matches \"{name}\"; pomodoros are logged under that name without task credit."
+            "note: no open task matches \"{}\"; pomodoros are logged under that name without task credit.",
+            task.name
         );
     }
-    Ok(name)
+    Ok(task)
 }
 
 fn run_timer(config: Config) -> anyhow::Result<()> {
@@ -373,7 +375,7 @@ fn record(segment: &Segment, state: &TimerState) -> anyhow::Result<()> {
     if segment.counts_as_pomodoro()
         && let Some(task) = &segment.task
     {
-        let _ = tasks::increment_actual(task);
+        let _ = tasks::credit(task);
     }
     let _ = cycle::save(&cycle::cycle_path(), state.session_count, Utc::now());
     Ok(())
@@ -400,8 +402,8 @@ fn finish_task(state: &mut TimerState, picker: &mut Option<Picker>) -> anyhow::R
         return Ok(());
     };
     let done = match tasks::complete_task(&task) {
-        Ok(true) => format!("Done: {task}."),
-        Ok(false) => format!("Finished: {task}."),
+        Ok(true) => format!("Done: {}.", task.name),
+        Ok(false) => format!("Finished: {}.", task.name),
         Err(e) => format!("Could not update tasks: {e}"),
     };
     let message = match counted {
@@ -422,7 +424,7 @@ fn open_picker(state: &mut TimerState) -> Option<Picker> {
         return None;
     }
     match tasks::open_tasks() {
-        Ok(open) if !open.is_empty() => Some(Picker::new(&open, state.task.as_deref(), false)),
+        Ok(open) if !open.is_empty() => Some(Picker::new(&open, state.task.as_ref(), false)),
         Ok(_) => {
             state.show_notice("No open tasks. Add one with: pomo add \"...\"");
             None
@@ -456,7 +458,11 @@ fn log_session(segment: &Segment) -> anyhow::Result<()> {
         minutes: duration_min,
         focus_min: focus,
         break_min: brk,
-        task: segment.task.clone().unwrap_or_default(),
+        task: segment
+            .task
+            .as_ref()
+            .map(|t| t.name.clone())
+            .unwrap_or_default(),
         args: String::new(),
         pomodoro: Some(segment.counts_as_pomodoro()),
     };

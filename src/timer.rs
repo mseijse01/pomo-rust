@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
+use crate::tasks::TaskRef;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -62,7 +63,7 @@ pub struct Segment {
     pub started_at: Option<chrono::DateTime<chrono::Local>>,
     pub outcome: Outcome,
     /// For a break, the task of the pomodoro before it.
-    pub task: Option<String>,
+    pub task: Option<TaskRef>,
 }
 
 impl Segment {
@@ -85,9 +86,9 @@ pub struct TimerState {
     pub config: Config,
     /// Task of the current pomodoro, or of the next one during a break.
     /// One task per pomodoro: see `can_change_task`.
-    pub task: Option<String>,
+    pub task: Option<TaskRef>,
     /// Task of the last work phase, used to label the break after it
-    last_work_task: Option<String>,
+    last_work_task: Option<TaskRef>,
     /// Short message for the status line, with when it was set
     notice: Option<(String, Instant)>,
     pub muted: bool,
@@ -224,7 +225,7 @@ impl TimerState {
     }
 
     /// Set the task if `can_change_task` allows it. Returns whether it did.
-    pub fn set_task(&mut self, task: Option<String>) -> bool {
+    pub fn set_task(&mut self, task: Option<TaskRef>) -> bool {
         let allowed = self.can_change_task();
         if allowed {
             self.task = task;
@@ -437,9 +438,13 @@ mod tests {
         }
     }
 
-    fn with_task(task: &str) -> TimerState {
+    fn task(name: &str) -> Option<TaskRef> {
+        Some(TaskRef::label(name))
+    }
+
+    fn with_task(name: &str) -> TimerState {
         TimerState::new(Config {
-            task: Some(task.to_string()),
+            task: task(name),
             ..Config::default()
         })
     }
@@ -451,7 +456,7 @@ mod tests {
         let seg = s.finish_early().unwrap();
         assert_eq!(seg.outcome, Outcome::FinishedEarly { counted: true });
         assert!(seg.counts_as_pomodoro());
-        assert_eq!(seg.task.as_deref(), Some("Email"));
+        assert_eq!(seg.task, task("Email"));
         assert_eq!(s.session_count, 1);
         assert_eq!(s.phase, Phase::ShortBreak);
         assert_eq!(
@@ -502,25 +507,25 @@ mod tests {
     #[test]
     fn one_task_per_pomodoro() {
         let mut s = with_task("Email");
-        assert!(!s.set_task(Some("Docs".into())), "locked while working");
-        assert_eq!(s.task.as_deref(), Some("Email"));
+        assert!(!s.set_task(task("Docs")), "locked while working");
+        assert_eq!(s.task, task("Email"));
 
         run_phase(&mut s);
-        assert!(s.set_task(Some("Docs".into())), "free during the break");
+        assert!(s.set_task(task("Docs")), "free during the break");
         let brk = run_phase(&mut s);
-        assert_eq!(brk.task.as_deref(), Some("Email"), "break belongs to Email");
-        assert!(s.set_task(Some("Review".into())), "free before work starts");
+        assert_eq!(brk.task, task("Email"), "break belongs to Email");
+        assert!(s.set_task(task("Review")), "free before work starts");
         s.toggle_pause();
-        assert_eq!(run_phase(&mut s).task.as_deref(), Some("Review"));
+        assert_eq!(run_phase(&mut s).task, task("Review"));
     }
 
     #[test]
     fn a_pomodoro_without_a_task_can_get_one() {
         let mut s = state();
         s.advance_by(mins(3));
-        assert!(s.set_task(Some("Email".into())));
+        assert!(s.set_task(task("Email")));
         assert!(!s.set_task(None), "and then it's locked");
-        assert_eq!(run_phase(&mut s).task.as_deref(), Some("Email"));
+        assert_eq!(run_phase(&mut s).task, task("Email"));
     }
 
     #[test]
