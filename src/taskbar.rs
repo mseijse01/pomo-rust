@@ -96,7 +96,7 @@ mod tests {
 
     #[test]
     fn reports_running_paused_and_waiting() {
-        let mut state = TimerState::new(Config::default());
+        let mut state = TimerState::new(Config::default(), None);
         let (mut taskbar, mut out) = (bar(true), Vec::new());
 
         state.advance_by(Duration::from_secs(375)); // a quarter of 25 min
@@ -119,7 +119,7 @@ mod tests {
 
     #[test]
     fn writes_only_on_change() {
-        let state = TimerState::new(Config::default());
+        let state = TimerState::new(Config::default(), None);
         let (mut taskbar, mut out) = (bar(true), Vec::new());
         taskbar.update(&mut out, &state).unwrap();
         taskbar.update(&mut out, &state).unwrap();
@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn disabled_writes_nothing() {
-        let state = TimerState::new(Config::default());
+        let state = TimerState::new(Config::default(), None);
         let (mut taskbar, mut out) = (bar(false), Vec::new());
         taskbar.update(&mut out, &state).unwrap();
         taskbar.clear(&mut out).unwrap();
