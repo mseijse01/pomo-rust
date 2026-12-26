@@ -82,28 +82,28 @@ impl Segment {
 const NOTICE_FOR: Duration = Duration::from_secs(4);
 
 pub struct TimerState {
-    pub phase: Phase,
-    pub status: TimerStatus,
-    pub remaining: Duration,
-    pub total: Duration,
+    phase: Phase,
+    status: TimerStatus,
+    remaining: Duration,
+    total: Duration,
     /// Pomodoros that counted, possibly carried over from a previous run
-    pub session_count: u32,
-    pub config: Config,
+    session_count: u32,
+    config: Config,
     /// Task of the current pomodoro, or of the next one during a break.
     /// One task per pomodoro: see `can_change_task`.
-    pub task: Option<TaskRef>,
+    task: Option<TaskRef>,
     /// Task of the last work phase, used to label the break after it
     last_work_task: Option<TaskRef>,
     /// Short message for the status line, with when it was set
     notice: Option<(String, Instant)>,
-    pub muted: bool,
-    pub view_mode: ViewMode,
+    muted: bool,
+    view_mode: ViewMode,
     /// Every segment that ran this run, oldest first: pomodoros however
     /// they ended, and breaks
-    pub segments: Vec<Segment>,
+    segments: Vec<Segment>,
 
     /// Wall-clock instant when the phase started (for history logging).
-    pub phase_started_at: Option<chrono::DateTime<chrono::Local>>,
+    phase_started_at: Option<chrono::DateTime<chrono::Local>>,
 
     // Internal tracking for accurate ticks
     last_tick: Instant,
@@ -135,6 +135,52 @@ impl TimerState {
             phase_started_at: Some(chrono::Local::now()),
             last_tick: Instant::now(),
         }
+    }
+
+    /// Continue a set already under way: `counted` pomodoros so far.
+    pub fn resume(&mut self, counted: u32) {
+        self.session_count = counted;
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    pub fn status(&self) -> TimerStatus {
+        self.status
+    }
+
+    /// Task of the current pomodoro, or of the next one during a break.
+    pub fn task(&self) -> Option<&TaskRef> {
+        self.task.as_ref()
+    }
+
+    /// Clear the task and return it, e.g. once it is marked done between
+    /// pomodoros.
+    pub fn take_task(&mut self) -> Option<TaskRef> {
+        self.task.take()
+    }
+
+    /// Pomodoros that counted, including any carried over by `resume`.
+    pub fn session_count(&self) -> u32 {
+        self.session_count
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    pub fn muted(&self) -> bool {
+        self.muted
+    }
+
+    pub fn view_mode(&self) -> ViewMode {
+        self.view_mode
+    }
+
+    /// Every segment that ran this run, oldest first.
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
     }
 
     /// Call on every tick (~100ms). Returns true if the timer just hit zero.

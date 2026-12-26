@@ -99,10 +99,10 @@ fn phase_color(phase: Phase) -> Color {
 }
 
 fn status_fg(state: &TimerState) -> Color {
-    match state.status {
+    match state.status() {
         TimerStatus::Paused => theme::PAUSED.color(),
         TimerStatus::WaitingToStart => theme::MUTED.color(),
-        TimerStatus::Running => phase_color(state.phase),
+        TimerStatus::Running => phase_color(state.phase()),
     }
 }
 
@@ -112,8 +112,8 @@ fn faint() -> Style {
 
 /// The task line: the current task while working, the next one otherwise.
 fn task_line(state: &TimerState) -> Line<'static> {
-    let working = state.phase == Phase::Work && state.status != TimerStatus::WaitingToStart;
-    match &state.task {
+    let working = state.phase() == Phase::Work && state.status() != TimerStatus::WaitingToStart;
+    match state.task() {
         Some(task) if working => Line::styled(
             format!("Task: {}", task.name),
             Style::default().fg(theme::TASK.color()),
@@ -135,14 +135,14 @@ fn status_line(state: &TimerState, color: Color) -> Line<'static> {
         )],
         None => vec![Span::styled(status_text(state), Style::default().fg(color))],
     };
-    if state.muted {
+    if state.muted() {
         spans.push(Span::styled("  [muted]", faint()));
     }
     Line::from(spans)
 }
 
 fn status_text(state: &TimerState) -> &'static str {
-    match state.status {
+    match state.status() {
         TimerStatus::Paused => "PAUSED, press space to resume",
         TimerStatus::WaitingToStart => "Ready, press space to start",
         TimerStatus::Running => "",
@@ -152,7 +152,7 @@ fn status_text(state: &TimerState) -> &'static str {
 // ── Main draw ───────────────────────────────────────────────────────────────
 
 pub fn draw(frame: &mut Frame, state: &TimerState, picker: Option<&Picker>) {
-    match state.view_mode {
+    match state.view_mode() {
         ViewMode::Digits => draw_digits(frame, state),
         ViewMode::ProgressBar => draw_progress_bar(frame, state),
     }
@@ -182,9 +182,9 @@ fn draw_digits(frame: &mut Frame, state: &TimerState) {
 
     let title = format!(
         "{}  (Pomodoro {}/{})",
-        state.phase.label(),
+        state.phase().label(),
         state.cycle_position(),
-        state.config.long_break_every
+        state.config().long_break_every
     );
     frame.render_widget(
         Paragraph::new(Span::styled(
@@ -223,7 +223,7 @@ fn draw_digits(frame: &mut Frame, state: &TimerState) {
         draw_history(frame, state, history);
     }
 
-    let mute_label = if state.muted { "m unmute" } else { "m mute" };
+    let mute_label = if state.muted() { "m unmute" } else { "m mute" };
     let help = Paragraph::new(vec![
         Line::styled(
             "space pause    d task done    t pick task    v bar",
@@ -280,16 +280,16 @@ fn draw_progress_bar(frame: &mut Frame, state: &TimerState) {
     let label = format!(
         "{}    {}  {}/{}",
         state.remaining_display(),
-        state.phase.label(),
+        state.phase().label(),
         state.cycle_position(),
-        state.config.long_break_every
+        state.config().long_break_every
     );
     let mut lines = vec![Line::styled(
         label,
         Style::default().fg(color).add_modifier(Modifier::BOLD),
     )];
     lines.push(task_line(state));
-    lines.push(match (state.notice(), state.status) {
+    lines.push(match (state.notice(), state.status()) {
         (Some(_), _) | (None, TimerStatus::Paused | TimerStatus::WaitingToStart) => {
             status_line(state, color)
         }
@@ -311,7 +311,7 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
         .borders(Borders::TOP)
         .border_style(faint());
 
-    if state.segments.is_empty() {
+    if state.segments().is_empty() {
         let empty = Paragraph::new(Line::styled("Nothing logged yet", faint()))
             .alignment(Alignment::Center)
             .block(block);
@@ -322,7 +322,7 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
     // Number the pomodoros only, so "#2" is the second pomodoro, not a break
     let mut pomodoros = 0;
     let numbers: Vec<String> = state
-        .segments
+        .segments()
         .iter()
         .map(|seg| {
             if seg.phase == Phase::Work {
@@ -335,7 +335,7 @@ fn draw_history(frame: &mut Frame, state: &TimerState, area: Rect) {
         .collect();
 
     let rows: Vec<Row> = state
-        .segments
+        .segments()
         .iter()
         .zip(numbers)
         .rev()
@@ -656,7 +656,7 @@ mod tests {
         state.advance_by(std::time::Duration::from_secs(25 * 60));
         state.complete();
         assert!(screen(&state, 80, 24).contains("Next: Email"));
-        state.task = None;
+        state.take_task();
         assert!(screen(&state, 80, 24).contains("No task, press t to pick one"));
     }
 

@@ -80,20 +80,20 @@ impl<S: Store> Session<S> {
     /// the open tasks before starting.
     pub fn start(config: Config, task: Option<TaskRef>, mut store: S) -> Self {
         let mut state = TimerState::new(config, task);
-        state.session_count = store.resume_count();
+        state.resume(store.resume_count());
         if !state
-            .session_count
-            .is_multiple_of(state.config.long_break_every)
+            .session_count()
+            .is_multiple_of(state.config().long_break_every)
         {
             state.show_notice(format!(
                 "Continuing your set: pomodoro {}/{}",
                 state.cycle_position(),
-                state.config.long_break_every
+                state.config().long_break_every
             ));
         }
 
         let mut picker = None;
-        if state.task.is_none() {
+        if state.task().is_none() {
             let open = store.open_tasks().unwrap_or_default();
             if !open.is_empty() {
                 state.wait_to_start();
@@ -165,7 +165,7 @@ impl<S: Store> Session<S> {
                 let start = open.start_after;
                 self.picker = None;
                 self.state.set_task(task);
-                if start && self.state.status == TimerStatus::WaitingToStart {
+                if start && self.state.status() == TimerStatus::WaitingToStart {
                     self.state.toggle_pause();
                 }
             }
@@ -196,7 +196,7 @@ impl<S: Store> Session<S> {
         {
             let _ = self.store.credit(task);
         }
-        let _ = self.store.save_set(self.state.session_count);
+        let _ = self.store.save_set(self.state.session_count());
         Ok(())
     }
 
@@ -214,7 +214,7 @@ impl<S: Store> Session<S> {
                 }
                 (segment.task.clone(), Some(segment.counts_as_pomodoro()))
             }
-            None => (self.state.task.take(), None),
+            None => (self.state.take_task(), None),
         };
 
         let Some(task) = task else {
@@ -249,9 +249,7 @@ impl<S: Store> Session<S> {
             return None;
         }
         match self.store.open_tasks() {
-            Ok(open) if !open.is_empty() => {
-                Some(Picker::new(&open, self.state.task.as_ref(), false))
-            }
+            Ok(open) if !open.is_empty() => Some(Picker::new(&open, self.state.task(), false)),
             Ok(_) => {
                 self.state
                     .show_notice("No open tasks. Add one with: pomo add \"...\"");
@@ -342,18 +340,18 @@ mod tests {
     fn without_a_task_the_picker_comes_first_and_choosing_starts() {
         let mut s = Session::start(Config::default(), None, memory(&["Email", "Docs"]));
         assert!(s.picker.is_some());
-        assert_eq!(s.state.status, TimerStatus::WaitingToStart);
+        assert_eq!(s.state.status(), TimerStatus::WaitingToStart);
         press(&mut s, '1');
         assert!(s.picker.is_none());
-        assert_eq!(s.state.task, Some(email()));
-        assert_eq!(s.state.status, TimerStatus::Running);
+        assert_eq!(s.state.task(), Some(&email()));
+        assert_eq!(s.state.status(), TimerStatus::Running);
     }
 
     #[test]
     fn without_open_tasks_the_timer_just_starts() {
         let s = Session::start(Config::default(), None, Memory::default());
         assert!(s.picker.is_none());
-        assert_eq!(s.state.status, TimerStatus::Running);
+        assert_eq!(s.state.status(), TimerStatus::Running);
     }
 
     #[test]
@@ -391,7 +389,7 @@ mod tests {
         assert!(s.picker.is_some(), "pick the next task");
         assert!(s.state.notice().unwrap().contains("Pomodoro counted"));
         assert_eq!(
-            (s.state.phase, s.state.status),
+            (s.state.phase(), s.state.status()),
             (Phase::ShortBreak, TimerStatus::Running)
         );
     }
@@ -413,7 +411,7 @@ mod tests {
         s.tick().unwrap();
         press(&mut s, 'd');
         assert_eq!(s.store.completed, [email()]);
-        assert_eq!(s.state.task, None);
+        assert_eq!(s.state.task(), None);
         assert!(s.state.notice().unwrap().contains("Pick the next task"));
     }
 
