@@ -7,6 +7,7 @@ mod input;
 mod names;
 mod notification;
 mod picker;
+mod session;
 mod stats;
 mod taskbar;
 mod tasks;
@@ -14,16 +15,13 @@ mod theme;
 mod timer;
 mod ui;
 
-use chrono::Utc;
 use ratatui::DefaultTerminal;
 use std::time::Duration;
 
 use cli::Command;
 use config::Config;
-use input::Action;
-use picker::Picker;
+use session::{Session, Step};
 use tasks::TaskRef;
-use timer::{Outcome, Phase, Segment, TimerState, TimerStatus};
 
 fn main() -> anyhow::Result<()> {
     let command = cli::parse();
@@ -110,197 +108,43 @@ fn resolve_task(query: &str) -> anyhow::Result<TaskRef> {
 }
 
 fn run_timer(config: Config, task: Option<TaskRef>) -> anyhow::Result<()> {
-    let mut state = TimerState::new(config, task);
-
-    // Pick up the long-break cycle if pomo ran a moment ago
-    state.session_count =
-        cycle::resume_count(cycle::load(&cycle::cycle_path()).as_ref(), Utc::now());
-    if !state
-        .session_count
-        .is_multiple_of(state.config.long_break_every)
-    {
-        state.show_notice(format!(
-            "Continuing your set: pomodoro {}/{}",
-            state.cycle_position(),
-            state.config.long_break_every
-        ));
-    }
-
-    // Without a task given, offer the open tasks before starting
-    let mut picker = None;
-    if state.task.is_none() {
-        let open = tasks::open_tasks().unwrap_or_default();
-        if !open.is_empty() {
-            state.wait_to_start();
-            picker = Some(Picker::new(&open, None, true));
-        }
-    }
-
+    let mut session = Session::start(config, task, session::Files);
     // try_init also installs a panic hook that restores the terminal.
     let mut terminal = ratatui::try_init()?;
     let mut taskbar = taskbar::TaskbarProgress::from_env();
-    let result = run_timer_loop(&mut terminal, &mut state, &mut picker, &mut taskbar);
+    let result = run_timer_loop(&mut terminal, &mut session, &mut taskbar);
     taskbar.clear(&mut std::io::stdout())?;
     ratatui::try_restore()?;
     result
 }
 
+/// Draw, read a key, tick, alert; `Session` decides what everything means.
 fn run_timer_loop(
     terminal: &mut DefaultTerminal,
-    state: &mut TimerState,
-    picker: &mut Option<Picker>,
+    session: &mut Session<session::Files>,
     taskbar: &mut taskbar::TaskbarProgress,
 ) -> anyhow::Result<()> {
     loop {
-        terminal.draw(|f| ui::draw(f, state, picker.as_ref()))?;
-        taskbar.update(&mut std::io::stdout(), state)?;
+        terminal.draw(|f| ui::draw(f, &session.state, session.picker.as_ref()))?;
+        taskbar.update(&mut std::io::stdout(), &session.state)?;
 
+        let mut steps = Vec::with_capacity(2);
         if let Some(key) = input::poll_key(Duration::from_millis(100))? {
-            if let Some(open) = picker.as_mut() {
-                if let Some(key) = input::picker_key(key) {
-                    match open.handle(key) {
-                        picker::Outcome::Pending => {}
-                        picker::Outcome::Chosen(task) => {
-                            let start = open.start_after;
-                            *picker = None;
-                            state.set_task(task);
-                            if start && state.status == TimerStatus::WaitingToStart {
-                                state.toggle_pause();
-                            }
-                        }
-                        picker::Outcome::Closed => *picker = None,
-                        picker::Outcome::Quit => {
-                            record(&state.stop(), state)?;
-                            break;
-                        }
-                    }
-                }
-            } else if let Some(action) = input::timer_action(key) {
-                match action {
-                    Action::Quit => {
-                        // Keep the time so far in history, like a skip
-                        record(&state.stop(), state)?;
-                        break;
-                    }
-                    Action::SkipToBreak => {
-                        if let Some(segment) = state.skip_to_break() {
-                            record(&segment, state)?;
-                        }
-                    }
-                    Action::SkipToWork => {
-                        if let Some(segment) = state.skip_to_work() {
-                            record(&segment, state)?;
-                        }
-                    }
-                    Action::FinishTask => finish_task(state, picker)?,
-                    Action::PickTask => *picker = open_picker(state),
-                    Action::TogglePause => state.toggle_pause(),
-                    Action::ToggleView => state.toggle_view(),
-                    Action::Restart => state.restart(),
-                    Action::ToggleMute => state.toggle_mute(),
-                    Action::AddMinutes(m) => state.add_minutes(m),
-                }
+            steps.push(session.handle_key(key)?);
+        }
+        if !steps.contains(&Step::Quit) {
+            steps.push(session.tick()?);
+        }
+        for step in steps {
+            match step {
+                Step::Continue => {}
+                Step::Alert(event) => notification::notify(
+                    &session.state.config.notify_mode,
+                    session.state.muted,
+                    event,
+                ),
+                Step::Quit => return Ok(()),
             }
         }
-
-        if state.tick() {
-            let segment = state.complete();
-            record(&segment, state)?;
-            let event = if segment.phase == Phase::Work {
-                notification::Event::WorkDone
-            } else {
-                notification::Event::BreakDone
-            };
-            notification::notify(&state.config.notify_mode, state.muted, event);
-        }
-    }
-    Ok(())
-}
-
-/// Everything that happens when a stretch of work or break ends: log it,
-/// credit the task if it was a pomodoro, and remember the cycle position.
-/// A phase that never ran (quit before starting) is not activity, so it
-/// doesn't extend the window for resuming the cycle.
-fn record(segment: &Segment, state: &TimerState) -> anyhow::Result<()> {
-    if !segment.ran() {
-        return Ok(());
-    }
-    log_session(segment)?;
-    if segment.counts_as_pomodoro()
-        && let Some(task) = &segment.task
-    {
-        let _ = tasks::credit(task);
-    }
-    let _ = cycle::save(&cycle::cycle_path(), state.session_count, Utc::now());
-    Ok(())
-}
-
-/// `d`: the task is done. During a pomodoro this ends it and starts the
-/// break; between pomodoros it just marks the next task done. Either way the
-/// picker opens for what comes next.
-fn finish_task(state: &mut TimerState, picker: &mut Option<Picker>) -> anyhow::Result<()> {
-    let (task, counted) = match state.finish_early() {
-        Some(segment) => {
-            record(&segment, state)?;
-            if segment.outcome == Outcome::Completed {
-                // The time ran out as `d` was pressed: alert as usual
-                notification::notify(
-                    &state.config.notify_mode,
-                    state.muted,
-                    notification::Event::WorkDone,
-                );
-            }
-            (segment.task.clone(), Some(segment.counts_as_pomodoro()))
-        }
-        None => (state.task.take(), None),
-    };
-
-    let Some(task) = task else {
-        if counted.is_some() {
-            state.show_notice("Pomodoro ended early. Enjoy the break.");
-        } else {
-            state.show_notice("No task to mark done. Press t to pick one.");
-        }
-        return Ok(());
-    };
-    let done = match tasks::complete_task(&task) {
-        Ok(true) => format!("Done: {}.", task.name),
-        Ok(false) => format!("Finished: {}.", task.name),
-        Err(e) => format!("Could not update tasks: {e}"),
-    };
-    let message = match counted {
-        Some(true) => format!("{done} Pomodoro counted, enjoy the break."),
-        Some(false) => format!("{done} Nice and quick, enjoy the break."),
-        None => format!("{done} Pick the next task."),
-    };
-    *picker = open_picker(state);
-    state.show_notice(message);
-    Ok(())
-}
-
-/// `t`: open the picker, if the task may change now and there is anything
-/// to pick. Otherwise explain why not.
-fn open_picker(state: &mut TimerState) -> Option<Picker> {
-    if !state.can_change_task() {
-        state.show_notice("One task per pomodoro: pick the next one during the break.");
-        return None;
-    }
-    match tasks::open_tasks() {
-        Ok(open) if !open.is_empty() => Some(Picker::new(&open, state.task.as_ref(), false)),
-        Ok(_) => {
-            state.show_notice("No open tasks. Add one with: pomo add \"...\"");
-            None
-        }
-        Err(e) => {
-            state.show_notice(format!("Could not read tasks: {e}"));
-            None
-        }
-    }
-}
-
-fn log_session(segment: &Segment) -> anyhow::Result<()> {
-    match history::SessionRecord::from_segment(segment, chrono::Local::now()) {
-        Some(record) => history::append_session(&record),
-        None => Ok(()),
     }
 }
