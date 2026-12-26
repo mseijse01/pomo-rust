@@ -71,6 +71,11 @@ impl Segment {
     pub fn counts_as_pomodoro(&self) -> bool {
         self.phase == Phase::Work && self.outcome.counts()
     }
+
+    /// Whether any time ran in it; a phase ended before it started didn't.
+    pub fn ran(&self) -> bool {
+        !self.elapsed.is_zero()
+    }
 }
 
 /// How long a notice stays in the status line.
@@ -204,15 +209,21 @@ impl TimerState {
     /// `d` during a pomodoro: the task is done, so end it now and start the
     /// break straight away. It counts as a full pomodoro if at least half the
     /// planned time has passed. The next pomodoro starts without a task.
-    /// None unless a work phase is under way.
+    /// None unless a work phase is under way. If the time ran out at that
+    /// very moment, the segment is `Completed`, as if `d` came a bit later.
     pub fn finish_early(&mut self) -> Option<Segment> {
         if self.phase != Phase::Work || self.status == TimerStatus::WaitingToStart {
             return None;
         }
-        self.tick();
-        let elapsed = self.total.saturating_sub(self.remaining);
-        let counted = elapsed * 2 >= self.total;
-        let segment = self.finish(Outcome::FinishedEarly { counted });
+        let outcome = if self.tick() {
+            Outcome::Completed
+        } else {
+            let elapsed = self.total.saturating_sub(self.remaining);
+            Outcome::FinishedEarly {
+                counted: elapsed * 2 >= self.total,
+            }
+        };
+        let segment = self.finish(outcome);
         self.task = None;
         self.toggle_pause(); // queued break -> running
         Some(segment)
@@ -259,7 +270,7 @@ impl TimerState {
                 self.last_work_task.clone()
             },
         };
-        if !segment.elapsed.is_zero() {
+        if segment.ran() {
             self.completed.push(segment.clone());
         }
 
@@ -390,7 +401,7 @@ mod tests {
     fn quitting_a_queued_phase_records_nothing() {
         let mut s = state();
         run_phase(&mut s);
-        assert!(s.stop().elapsed.is_zero());
+        assert!(!s.stop().ran());
     }
 
     #[test]
@@ -493,6 +504,21 @@ mod tests {
             s.skip_to_work();
         }
         assert_eq!((s.phase, s.session_count), (Phase::LongBreak, 4));
+    }
+
+    #[test]
+    fn done_as_the_time_runs_out_is_a_completed_pomodoro() {
+        let mut s = with_task("Email");
+        s.advance_by(mins(25) - Duration::from_millis(1));
+        // The last tick was a moment ago: the time runs out on `d`'s own tick
+        s.last_tick = Instant::now() - Duration::from_millis(50);
+        let seg = s.finish_early().unwrap();
+        assert_eq!(seg.outcome, Outcome::Completed);
+        assert_eq!(seg.elapsed, mins(25));
+        assert_eq!(
+            (s.phase, s.status),
+            (Phase::ShortBreak, TimerStatus::Running)
+        );
     }
 
     #[test]

@@ -22,7 +22,7 @@ use config::{Config, NotifyMode};
 use input::Action;
 use picker::Picker;
 use tasks::TaskRef;
-use timer::{Phase, Segment, TimerState, TimerStatus};
+use timer::{Outcome, Phase, Segment, TimerState, TimerStatus};
 
 const USAGE: &str = "pomo [TASK] [OPTIONS]    Start the timer, optionally on a task
        pomo <COMMAND>           Run a command (listed below)";
@@ -370,7 +370,12 @@ fn run_timer_loop(
 
 /// Everything that happens when a stretch of work or break ends: log it,
 /// credit the task if it was a pomodoro, and remember the cycle position.
+/// A phase that never ran (quit before starting) is not activity, so it
+/// doesn't extend the window for resuming the cycle.
 fn record(segment: &Segment, state: &TimerState) -> anyhow::Result<()> {
+    if !segment.ran() {
+        return Ok(());
+    }
     log_session(segment)?;
     if segment.counts_as_pomodoro()
         && let Some(task) = &segment.task
@@ -388,6 +393,14 @@ fn finish_task(state: &mut TimerState, picker: &mut Option<Picker>) -> anyhow::R
     let (task, counted) = match state.finish_early() {
         Some(segment) => {
             record(&segment, state)?;
+            if segment.outcome == Outcome::Completed {
+                // The time ran out as `d` was pressed: alert as usual
+                notification::notify(
+                    &state.config.notify_mode,
+                    state.muted,
+                    notification::Event::WorkDone,
+                );
+            }
             (segment.task.clone(), Some(segment.counts_as_pomodoro()))
         }
         None => (state.task.take(), None),

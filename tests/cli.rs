@@ -7,7 +7,9 @@ use predicates::prelude::*;
 use predicates::str::contains;
 use tempfile::TempDir;
 
-const HEADER: &str = "date,start,end,minutes,focus_min,break_min,task,args\n";
+const HEADER: &str = "date,start,end,minutes,focus_min,break_min,task,args,pomodoro\n";
+/// Header written by pomo before 0.2, without the `pomodoro` column
+const OLD_HEADER: &str = "date,start,end,minutes,focus_min,break_min,task,args\n";
 
 /// A `pomo` command using `dir` for data, with colours off.
 fn pomo(dir: &TempDir) -> Command {
@@ -21,13 +23,15 @@ fn days_ago(n: u64) -> NaiveDate {
 }
 
 /// Write history.csv with the given rows: (days ago, start, focus, break, task).
+/// Work rows of 25 minutes or more are flagged as pomodoros.
 fn write_history(dir: &TempDir, rows: &[(u64, &str, f64, f64, &str)]) {
     let mut csv = HEADER.to_string();
     for (back, start, focus, brk, task) in rows {
         csv += &format!(
-            "{},{start},{start},{},{focus},{brk},{task},\n",
+            "{},{start},{start},{},{focus},{brk},{task},,{}\n",
             days_ago(*back),
-            focus + brk
+            focus + brk,
+            *focus >= 25.0
         );
     }
     std::fs::write(dir.path().join("history.csv"), csv).unwrap();
@@ -213,8 +217,9 @@ fn stats_task_filter_matches_like_the_timer() {
 fn stats_survive_damaged_history() {
     let dir = TempDir::new().unwrap();
     let today = days_ago(0);
+    // An old-format file, as left by pomo 0.1
     let csv = format!(
-        "{HEADER}\
+        "{OLD_HEADER}\
          {today},09:00,09:25,25.0,25.0,0.0,Email,\n\
          {today},,,10.0,10.0,0.0,Email,\n\
          {today},é,,5.0,5.0,0.0,Email,\n\
