@@ -1,9 +1,10 @@
 use anyhow::Context;
-use chrono::NaiveDate;
+use chrono::{DateTime, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 use crate::config;
+use crate::timer::{Phase, Segment};
 
 /// Columns of history.csv, in order.
 const COLUMNS: [&str; 9] = [
@@ -41,6 +42,37 @@ pub struct SessionRecord {
 }
 
 impl SessionRecord {
+    /// The row for a segment that ended at `now`. None if it is too short to
+    /// show at 0.1-minute precision. Minutes exclude pauses; start and end
+    /// are wall-clock times, so they include them.
+    pub fn from_segment(segment: &Segment, now: DateTime<Local>) -> Option<Self> {
+        let minutes = (segment.elapsed.as_secs_f64() / 60.0 * 10.0).round() / 10.0;
+        if minutes == 0.0 {
+            return None;
+        }
+        let start = segment.started_at.unwrap_or(now);
+        let (focus_min, break_min) = if segment.phase == Phase::Work {
+            (minutes, 0.0)
+        } else {
+            (0.0, minutes)
+        };
+        Some(Self {
+            date: start.date_naive(),
+            start: start.format("%H:%M").to_string(),
+            end: now.format("%H:%M").to_string(),
+            minutes,
+            focus_min,
+            break_min,
+            task: segment
+                .task
+                .as_ref()
+                .map(|t| t.name.clone())
+                .unwrap_or_default(),
+            args: String::new(),
+            pomodoro: Some(segment.counts_as_pomodoro()),
+        })
+    }
+
     fn is_valid(&self) -> bool {
         [self.minutes, self.focus_min, self.break_min]
             .iter()
@@ -343,6 +375,93 @@ mod tests {
         let history = load_from(&path).unwrap();
         assert!(history.foreign_header);
         assert!(history.warning().unwrap().contains("doesn't recognise"));
+    }
+
+    mod from_segment {
+        use super::super::SessionRecord;
+        use crate::tasks::TaskRef;
+        use crate::timer::{Outcome, Phase, Segment};
+        use chrono::{DateTime, Local, TimeZone};
+        use std::time::Duration;
+
+        fn at(day: u32, h: u32, m: u32) -> DateTime<Local> {
+            Local.with_ymd_and_hms(2026, 12, day, h, m, 0).unwrap()
+        }
+
+        fn segment(phase: Phase, secs: u64, outcome: Outcome) -> Segment {
+            Segment {
+                phase,
+                elapsed: Duration::from_secs(secs),
+                started_at: Some(at(11, 9, 0)),
+                outcome,
+                task: Some(TaskRef::label("Email")),
+            }
+        }
+
+        #[test]
+        fn a_pomodoro_is_focus_with_the_flag_and_task() {
+            let row = SessionRecord::from_segment(
+                &segment(Phase::Work, 25 * 60, Outcome::Completed),
+                at(11, 9, 30),
+            )
+            .unwrap();
+            assert_eq!(row.date.to_string(), "2026-12-11");
+            assert_eq!((row.start.as_str(), row.end.as_str()), ("09:00", "09:30"));
+            assert_eq!(
+                (row.minutes, row.focus_min, row.break_min),
+                (25.0, 25.0, 0.0)
+            );
+            assert_eq!(row.task, "Email");
+            assert_eq!(row.pomodoro, Some(true));
+        }
+
+        #[test]
+        fn a_break_is_break_time_and_never_a_pomodoro() {
+            let row = SessionRecord::from_segment(
+                &segment(Phase::ShortBreak, 89, Outcome::Completed),
+                at(11, 9, 2),
+            )
+            .unwrap();
+            assert_eq!(
+                (row.focus_min, row.break_min),
+                (0.0, 1.5),
+                "89 s rounds to 1.5 min"
+            );
+            assert_eq!(row.pomodoro, Some(false));
+        }
+
+        #[test]
+        fn interrupted_work_is_not_a_pomodoro() {
+            let row = SessionRecord::from_segment(
+                &segment(Phase::Work, 600, Outcome::Interrupted),
+                at(11, 9, 10),
+            )
+            .unwrap();
+            assert_eq!(row.pomodoro, Some(false));
+        }
+
+        #[test]
+        fn a_few_seconds_are_not_logged() {
+            let seg = segment(Phase::Work, 2, Outcome::Interrupted);
+            assert_eq!(SessionRecord::from_segment(&seg, at(11, 9, 0)), None);
+        }
+
+        #[test]
+        fn the_date_is_the_start_date_across_midnight() {
+            let mut seg = segment(Phase::Work, 25 * 60, Outcome::Completed);
+            seg.started_at = Some(at(10, 23, 50));
+            let row = SessionRecord::from_segment(&seg, at(11, 0, 15)).unwrap();
+            assert_eq!(row.date.to_string(), "2026-12-10");
+            assert_eq!(row.end, "00:15");
+        }
+
+        #[test]
+        fn no_start_time_means_now() {
+            let mut seg = segment(Phase::Work, 60, Outcome::Interrupted);
+            seg.started_at = None;
+            let row = SessionRecord::from_segment(&seg, at(11, 14, 5)).unwrap();
+            assert_eq!(row.start, "14:05");
+        }
     }
 
     #[test]
