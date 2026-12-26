@@ -8,7 +8,7 @@ pub enum NotifyMode {
     None,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub work_minutes: u32,
     pub short_break: u32,
